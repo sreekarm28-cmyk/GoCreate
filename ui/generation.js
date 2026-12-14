@@ -13,7 +13,7 @@ async function prepareImageUpload(file) {
     image.close();
   }
   const reference = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-  if (!reference) throw new Error('GoChat could not prepare the attachment.');
+  if (!reference) throw new Error('GoCreate could not prepare the attachment.');
   return reference;
 }
 
@@ -31,7 +31,7 @@ async function requestChat(prompt, conversationId, { source, attachment, forceNe
     } else {
       const response = await fetch(source.url);
       if (response.status === 401) location.replace('/login');
-      if (!response.ok) throw new Error('GoChat could not load the selected image.');
+      if (!response.ok) throw new Error('GoCreate could not load the selected image.');
       original = await response.blob();
       body.set('imageId', String(source.number));
     }
@@ -46,13 +46,13 @@ async function requestChat(prompt, conversationId, { source, attachment, forceNe
       body,
     });
   } catch {
-    throw new Error('Could not reach GoChat. Check that the local server is running.');
+    throw new Error('Could not reach GoCreate. Check that the local server is running.');
   }
   const result = await response.json();
   if (response.status === 401) location.replace('/login');
   if (!response.ok) throw new Error(result.error || 'The image could not be generated.');
   if (result?.imageUrl === '/sample-mug.png') {
-    throw new Error('GoChat is still running the old preview server. Restart it and try again.');
+    throw new Error('GoCreate is still running the old preview server. Restart it and try again.');
   }
   if (result?.type === 'edit_required' && Number.isSafeInteger(result.number) && typeof result.imagePrompt === 'string') {
     return result;
@@ -62,7 +62,7 @@ async function requestChat(prompt, conversationId, { source, attachment, forceNe
   }
   if (!Number.isSafeInteger(result?.conversationId) || !Number.isSafeInteger(result?.number) ||
       typeof result?.imageUrl !== 'string' || !result.imageUrl.startsWith('/generated/')) {
-    throw new Error('GoChat received an incomplete image response. Try again.');
+    throw new Error('GoCreate received an incomplete image response. Try again.');
   }
   return result;
 }

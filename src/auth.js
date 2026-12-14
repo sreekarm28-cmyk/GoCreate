@@ -4,12 +4,12 @@ import { promisify } from 'node:util';
 const hashPassword = promisify(scrypt);
 const passwordOptions = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const sessionSeconds = 7 * 24 * 60 * 60;
-const cookieName = 'gochat_session';
+const cookieName = 'gocreate_session';
 const cookieOptions = 'Path=/; HttpOnly; SameSite=Strict';
 const attempts = [];
 
 function sessionHash(request) {
-  const cookie = request.headers.cookie?.match(/(?:^|;\s*)gochat_session=([a-f\d]{64})(?:;|$)/);
+  const cookie = request.headers.cookie?.match(/(?:^|;\s*)gocreate_session=([a-f\d]{64})(?:;|$)/);
   return cookie ? createHash('sha256').update(cookie[1]).digest('hex') : null;
 }
 

@@ -107,7 +107,7 @@ function showPage() {
   if (galleryOpen) renderGallery(chats, openChat);
   byId('profile-link').setAttribute('aria-current', profileOpen ? 'page' : 'false');
   byId('gallery-link').setAttribute('aria-current', galleryOpen ? 'page' : 'false');
-  document.title = profileOpen ? 'Profile · GoChat' : galleryOpen ? 'My Gallery · GoChat' : 'GoChat';
+  document.title = profileOpen ? 'Profile · GoCreate' : galleryOpen ? 'My Gallery · GoCreate' : 'GoCreate';
 }
 
 function renderChat() {
@@ -274,7 +274,7 @@ composer.onsubmit = async event => {
     let result = await requestChat(text, chat.id ?? null, { source, attachment: uploadedFile, forceNew });
     if (result.type === 'edit_required') {
       source = chat.images.find(image => image.number === result.number);
-      if (!source) throw new Error('GoChat could not find the selected image in this chat.');
+      if (!source) throw new Error('GoCreate could not find the selected image in this chat.');
       reply.text = `Editing Image ${source.number}…`;
       if (activeChat === chat) renderChat();
       result = await requestChat(text, chat.id, { source, imagePrompt: result.imagePrompt });

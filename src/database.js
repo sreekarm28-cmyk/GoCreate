@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -6,7 +6,16 @@ export const dataDirectory = new URL('../data/', import.meta.url);
 
 export function openDatabase() {
   mkdirSync(dataDirectory, { recursive: true });
-  const database = new DatabaseSync(fileURLToPath(new URL('gochat.sqlite', dataDirectory)), {
+  let path = fileURLToPath(new URL('gocreate.sqlite', dataDirectory));
+  const legacyPath = fileURLToPath(new URL('gochat.sqlite', dataDirectory));
+  if (!existsSync(path) && existsSync(legacyPath)) {
+    if (['-wal', '-shm', '-journal'].some(suffix => existsSync(legacyPath + suffix))) {
+      path = legacyPath;
+    } else {
+      renameSync(legacyPath, path);
+    }
+  }
+  const database = new DatabaseSync(path, {
     enableForeignKeyConstraints: true,
   });
   try {

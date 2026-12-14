@@ -98,7 +98,7 @@ async function handleGeneration(request, response, profileId) {
   if (multipart) {
     const reference = form.get('reference');
     if (!(reference instanceof File) || reference.size > 1024 * 1024) {
-      return sendJson(response, 400, { error: 'GoChat could not read the edit reference.' });
+      return sendJson(response, 400, { error: 'GoCreate could not read the edit reference.' });
     }
     const referenceBytes = Buffer.from(await reference.arrayBuffer());
     if (referenceBytes.length < 24 || imageExtension(referenceBytes) !== 'png' ||
@@ -127,12 +127,12 @@ async function handleGeneration(request, response, profileId) {
     ).get(conversationId, parentNumber);
     const file = source && generatedImagePath.exec(source.file_path);
     if (!file) return sendJson(response, 404, { error: 'The selected image was not found in this conversation.' });
-    if (!sourceImage) return sendJson(response, 400, { error: 'Refresh GoChat so it can prepare the selected image for editing.' });
+    if (!sourceImage) return sendJson(response, 400, { error: 'Refresh GoCreate so it can prepare the selected image for editing.' });
   }
 
   const { CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token } = process.env;
   if (!accountId || !token) {
-    return sendJson(response, 503, { error: 'Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN on the GoChat server.' });
+    return sendJson(response, 503, { error: 'Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN on the GoCreate server.' });
   }
 
   let model;
@@ -164,7 +164,7 @@ async function handleGeneration(request, response, profileId) {
   } catch (error) {
     const message = error.message.startsWith('Cloudflare ')
       ? error.message
-      : 'GoChat could not complete the request to the model provider.';
+      : 'GoCreate could not complete the request to the model provider.';
     return sendJson(response, error.status === 429 ? 429 : 502, { error: message });
   }
   const extension = imageExtension(bytes);
@@ -239,11 +239,11 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
     response.end(content);
   } catch {
-    sendJson(response, 500, { error: 'GoChat could not complete the request.' });
+    sendJson(response, 500, { error: 'GoCreate could not complete the request.' });
   }
 });
 
 const port = Number(process.env.PORT ?? 8000);
 server.listen(port, '127.0.0.1', () => {
-  console.log(`GoChat is running at http://127.0.0.1:${server.address().port}`);
+  console.log(`GoCreate is running at http://127.0.0.1:${server.address().port}`);
 });

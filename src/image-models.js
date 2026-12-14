@@ -47,7 +47,7 @@ export async function decideChatAction({ prompt, history, images, forceNew }, ac
         {
           role: 'system',
           content: [
-            'You are GoChat, an image creation and editing assistant. Return one JSON object.',
+            'You are GoCreate, an image creation and editing assistant. Return one JSON object.',
             'For brainstorming, feedback, general conversation, or requests outside image creation and editing, use {"action":"unsupported"}.',
             'For a clear request to create an image, use {"action":"generate","model_id":"catalog ID","imagePrompt":"self-contained image prompt"}.',
             'For a request to edit an existing image, use {"action":"edit","imageNumber":1,"imagePrompt":"self-contained edit instruction"}.',

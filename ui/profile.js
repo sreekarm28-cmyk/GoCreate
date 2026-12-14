@@ -7,9 +7,10 @@ let storageKey;
 let picture = '';
 accountReady.then(account => {
   if (!account) return;
-  storageKey = `gochat.profile.${account.id}`;
+  storageKey = `gocreate.profile.${account.id}`;
   try {
-    profile = JSON.parse(localStorage.getItem(storageKey)) || {};
+    const saved = localStorage.getItem(storageKey) ?? localStorage.getItem(`gochat.profile.${account.id}`);
+    profile = JSON.parse(saved) || {};
   } catch {
     statusText.textContent = 'Your saved profile could not be loaded.';
   }
