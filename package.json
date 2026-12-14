@@ -1,0 +1,13 @@
+{
+  "name": "gochat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "db:init": "node --experimental-sqlite src/init-db.js",
+    "start:server": "node --experimental-sqlite --env-file-if-exists=.env src/server.js"
+  }
+}

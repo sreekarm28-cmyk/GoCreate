@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · GoChat</title>
+  <link rel="stylesheet" href="/layout.css">
+  <link rel="stylesheet" href="/screens.css">
+  <script defer src="/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <img class="login-art" src="/creative-empty.png?v=2" alt="">
+    <form id="login-form">
+      <div class="brand">GoChat</div>
+      <h1 id="login-title">Sign in</h1>
+      <label id="login-name" hidden>Display name
+        <input name="displayName" autocomplete="name" maxlength="60">
+      </label>
+      <label>Email
+        <input name="email" type="email" autocomplete="username" maxlength="254" required>
+      </label>
+      <label>Password
+        <input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required>
+      </label>
+      <output id="login-status" role="status"></output>
+      <button id="login-submit" class="primary">Sign in</button>
+      <button id="login-toggle" type="button">Create an account</button>
+    </form>
+  </main>
+</body>
+</html>
