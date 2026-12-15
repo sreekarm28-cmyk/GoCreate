@@ -4,11 +4,12 @@ GoCreate is a web app for creating and editing images through chat. Describe an 
 
 ## Version 1
 
-- **Create images in chat.** Type what you want. GoCreate can ask for a missing detail, chooses an image model automatically, and shows the result in the same conversation.
+- **Create images in chat.** Describe what you want. Long prompts wrap as you type. Press **Enter** to send or **Shift+Enter** to add a line break. GoCreate chooses an image model and shows the result in the conversation.
+- **Choose what to work on.** After the first image, pressing Send without a selection opens the picker. Choose **New image** to start a different design, select a numbered image to edit it, or attach a file to edit that file.
 - **Edit one image at a time.** Choose a numbered image above the chat or upload one PNG, JPEG, or WebP file up to 8 MB. GoCreate keeps the original and gives the edited result its own image number.
 - **Track each image and its edits.** GoCreate saves what you requested, the instruction it sent to the model, and which image an edit came from. See [how this works with several images in one chat](#how-gocreate-keeps-track-of-images).
 - **Sign in and reopen saved chats.** Create a local account and sign in to see your saved conversations in the sidebar. You can also customize your profile and photo in the browser.
-- **Compare images.** Open **Compare** and view two to four images from the same chat side by side.
+- **Zoom and compare.** Double-click a result or select **Zoom** to inspect it in a larger viewer. Open **Compare** to see two to four images from the same chat side by side.
 - **Find images in My Gallery.** Browse uploads, generated images, and edits across your chats. Each image shows its date and chat number and links back to that conversation.
 - **Retry after an error.** GoCreate shows the error in chat and restores your prompt and image selection if you haven't started another message.
 

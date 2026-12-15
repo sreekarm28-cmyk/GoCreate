@@ -91,6 +91,11 @@ async function handleGeneration(request, response, profileId) {
   ).get(conversationId, profileId)) {
     return sendJson(response, 404, { error: 'Conversation not found.' });
   }
+  if (action === 'auto' && conversationId !== null && database.prepare(
+    'SELECT 1 FROM images WHERE conversation_id = ? LIMIT 1',
+  ).get(conversationId)) {
+    return sendJson(response, 400, { error: 'Choose New image or select an image to edit before sending.' });
+  }
 
   let parentNumber = null;
   let sourceImage = null;
@@ -153,9 +158,7 @@ async function handleGeneration(request, response, profileId) {
         return sendJson(response, 200, { type: 'reply', ...saved });
       }
       if (decision.action === 'edit') {
-        return sendJson(response, 200, {
-          type: 'edit_required', number: decision.imageNumber, imagePrompt: decision.imagePrompt,
-        });
+        return sendJson(response, 400, { error: 'Select an image to edit before sending.' });
       }
       model = decision.model;
       imagePrompt = decision.imagePrompt;

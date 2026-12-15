@@ -17,13 +17,12 @@ async function prepareImageUpload(file) {
   return reference;
 }
 
-async function requestChat(prompt, conversationId, { source, attachment, forceNew, imagePrompt } = {}) {
+async function requestChat(prompt, conversationId, { source, attachment, forceNew } = {}) {
   let headers = { 'Content-Type': 'application/json' };
   let body = JSON.stringify({ prompt, conversationId, imageAction: { type: forceNew ? 'new' : 'auto' } });
   if (attachment || source) {
     body = new FormData();
     body.set('prompt', prompt);
-    if (imagePrompt) body.set('imagePrompt', imagePrompt);
     if (conversationId !== null) body.set('conversationId', String(conversationId));
     let original = attachment;
     if (original) {
@@ -53,9 +52,6 @@ async function requestChat(prompt, conversationId, { source, attachment, forceNe
   if (!response.ok) throw new Error(result.error || 'The image could not be generated.');
   if (result?.imageUrl === '/sample-mug.png') {
     throw new Error('GoCreate is still running the old preview server. Restart it and try again.');
-  }
-  if (result?.type === 'edit_required' && Number.isSafeInteger(result.number) && typeof result.imagePrompt === 'string') {
-    return result;
   }
   if (result?.type === 'reply' && Number.isSafeInteger(result.conversationId) && typeof result.reply === 'string') {
     return result;

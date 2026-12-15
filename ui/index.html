@@ -59,7 +59,7 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7L13 2M6 15l9-9"/></svg>
       </button>
       <input hidden type="file" id="reference" accept="image/png,image/jpeg,image/webp">
-      <input id="prompt" aria-label="Your message" placeholder="Describe your idea…" autocomplete="off" maxlength="2000">
+      <textarea id="prompt" rows="1" aria-label="Your message" placeholder="Describe your idea…" autocomplete="off" maxlength="2000"></textarea>
       <div id="image-picker">
         <button type="button" id="image-picker-toggle" aria-label="Choose image target" aria-expanded="false" aria-controls="image-choices" title="Choose image target">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1"/><path d="m4 17 5-5 3 3 3.5-4 4.5 6"/></svg>
@@ -81,6 +81,21 @@
       <span id="comparison-count" role="status">0 selected</span>
       <button id="comparison-show" type="button" class="primary" disabled>Compare selected</button>
       <button id="comparison-back" type="button" class="primary" hidden>Change selection</button>
+    </footer>
+  </dialog>
+  <dialog id="image-viewer" aria-labelledby="viewer-title">
+    <header class="comparison-header">
+      <h2 id="viewer-title">Image preview</h2>
+      <form method="dialog"><button class="comparison-close" aria-label="Close image preview" autofocus>×</button></form>
+    </header>
+    <div id="viewer-stage" tabindex="0" aria-label="Scrollable image preview">
+      <img id="viewer-image" alt="">
+    </div>
+    <footer class="viewer-controls" aria-label="Image zoom">
+      <button id="viewer-out" type="button" aria-label="Zoom out">−</button>
+      <button id="viewer-fit" type="button">Fit</button>
+      <button id="viewer-in" type="button" aria-label="Zoom in">+</button>
+      <output id="viewer-level" aria-label="Zoom level">100%</output>
     </footer>
   </dialog>
   <main id="gallery" hidden>

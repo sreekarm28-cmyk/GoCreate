@@ -6,10 +6,62 @@ const pickerToggle = byId('image-picker-toggle');
 const imageChoices = byId('image-choices');
 const imageStrip = byId('image-strip');
 const thumbnailPreview = byId('thumbnail-preview');
+const imageViewer = byId('image-viewer');
+const viewerStage = byId('viewer-stage');
+const viewerImage = byId('viewer-image');
 let activeChat = null;
 let imageTarget = null;
+let awaitingImageChoice = false;
 let attachment = null;
 let attachmentUrl = null;
+let imageZoom = 1;
+
+function renderImageZoom() {
+  const { naturalWidth, naturalHeight } = viewerImage;
+  const { clientWidth, clientHeight } = viewerStage;
+  if (naturalWidth && naturalHeight && clientWidth && clientHeight) {
+    const fit = Math.min(clientWidth / naturalWidth, clientHeight / naturalHeight, 1);
+    viewerImage.style.width = `${Math.floor(naturalWidth * fit * imageZoom)}px`;
+  }
+  byId('viewer-level').value = `${Math.round(imageZoom * 100)}%`;
+  byId('viewer-out').disabled = imageZoom === 1;
+  byId('viewer-in').disabled = imageZoom === 4;
+}
+
+function setImageZoom(zoom) {
+  imageZoom = Math.min(4, Math.max(1, zoom));
+  renderImageZoom();
+  if (imageZoom === 1) viewerStage.scrollTo(0, 0);
+}
+
+function openImageViewer(item) {
+  byId('viewer-title').textContent = `Image ${item.number}`;
+  viewerImage.alt = `Image ${item.number}`;
+  viewerImage.src = item.url;
+  imageViewer.showModal();
+  setImageZoom(1);
+}
+
+viewerImage.addEventListener('load', renderImageZoom);
+byId('viewer-out').onclick = () => setImageZoom(imageZoom - .25);
+byId('viewer-fit').onclick = () => setImageZoom(1);
+byId('viewer-in').onclick = () => setImageZoom(imageZoom + .25);
+window.addEventListener('resize', () => {
+  if (imageViewer.open) renderImageZoom();
+});
+
+function resizePrompt() {
+  promptInput.style.height = 'auto';
+  promptInput.style.height = `${promptInput.scrollHeight}px`;
+}
+
+promptInput.addEventListener('input', resizePrompt);
+promptInput.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  composer.requestSubmit();
+});
+window.addEventListener('resize', resizePrompt);
 
 function setAttachment(file) {
   if (attachmentUrl) URL.revokeObjectURL(attachmentUrl);
@@ -21,15 +73,18 @@ function setAttachment(file) {
 function closePicker() {
   imageChoices.hidden = true;
   pickerToggle.setAttribute('aria-expanded', 'false');
+  awaitingImageChoice = false;
 }
 
 function selectTarget(target) {
+  const sendAfterSelection = awaitingImageChoice && target !== null;
   setAttachment(null);
   byId('attachment-name').textContent = '';
   imageTarget = target;
   closePicker();
   renderComposer();
   promptInput.focus();
+  if (sendAfterSelection) composer.requestSubmit();
 }
 
 function imageButton(item, showLargerPreview = false) {
@@ -87,6 +142,7 @@ function renderComposer() {
   pickerToggle.setAttribute('aria-label', label);
   pickerToggle.title = label;
   promptInput.placeholder = editLabel ? 'What should change in this image?' : 'Describe your idea…';
+  resizePrompt();
   byId('edit-target').hidden = !editLabel;
   if (editLabel) {
     byId('edit-target-thumbnail').src = attachmentUrl ?? selected.url;
@@ -123,7 +179,15 @@ function renderChat() {
       const image = document.createElement('img');
       image.src = item.url;
       image.alt = `Image ${item.number} preview`;
-      bubble.append(image);
+      image.title = 'Double-click to zoom';
+      image.ondblclick = () => openImageViewer(item);
+      const zoom = document.createElement('button');
+      zoom.type = 'button';
+      zoom.className = 'image-zoom-button';
+      zoom.textContent = 'Zoom';
+      zoom.setAttribute('aria-label', `Zoom Image ${item.number}`);
+      zoom.onclick = () => openImageViewer(item);
+      bubble.append(zoom, image);
     }
     if (assistant) {
       const details = document.createElement('div');
@@ -203,6 +267,7 @@ byId('logout').onclick = async () => {
 function setSidebarOpen(open) {
   byId('sidebar').hidden = !open;
   byId('reopen-sidebar').hidden = open;
+  resizePrompt();
   byId(open ? 'close-sidebar' : 'reopen-sidebar').focus();
 }
 
@@ -252,9 +317,14 @@ composer.onsubmit = async event => {
   const uploadedFile = attachment;
   const file = uploadedFile?.name;
   if (!text.trim()) return;
-  closePicker();
-  let source = activeChat?.images.find(item => item.number === imageTarget);
+  const source = activeChat?.images.find(item => item.number === imageTarget);
   const forceNew = imageTarget === 'new';
+  if (activeChat?.images.length && !uploadedFile && !source && !forceNew) {
+    awaitingImageChoice = true;
+    openPicker();
+    return;
+  }
+  closePicker();
   if (!activeChat) {
     activeChat = { title: text || file, messages: [], images: [] };
     chats.unshift(activeChat);
@@ -271,14 +341,7 @@ composer.onsubmit = async event => {
   renderChat();
   promptInput.focus();
   try {
-    let result = await requestChat(text, chat.id ?? null, { source, attachment: uploadedFile, forceNew });
-    if (result.type === 'edit_required') {
-      source = chat.images.find(image => image.number === result.number);
-      if (!source) throw new Error('GoCreate could not find the selected image in this chat.');
-      reply.text = `Editing Image ${source.number}…`;
-      if (activeChat === chat) renderChat();
-      result = await requestChat(text, chat.id, { source, imagePrompt: result.imagePrompt });
-    }
+    const result = await requestChat(text, chat.id ?? null, { source, attachment: uploadedFile, forceNew });
     chat.id = result.conversationId;
     if (result.type === 'reply') {
       reply.text = result.reply;
