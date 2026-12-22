@@ -7,8 +7,16 @@ function getFalKey() {
   return key;
 }
 
-const client = createFalClient({ credentials: getFalKey });
-export const agent = client.agent;
+let client;
+
+function getClient() {
+  client ??= createFalClient({ credentials: getFalKey });
+  return client;
+}
+
+export function getFalAgent() {
+  return getClient().agent;
+}
 const options = { timeoutMs: 5 * 60 * 1000 };
 const cancelOptions = { timeoutMs: 12_000 };
 const streamIdleTimeoutMs = 25_000;
@@ -18,17 +26,19 @@ export async function prepareFalReference(source, onProgress) {
   if (source?.artifactId) return { type: 'fal.input_artifact', artifact_id: source.artifactId };
   if (source?.file) {
     onProgress('Uploading the reference image…');
-    const image_url = await client.storage.upload(source.file);
+    const image_url = await getClient().storage.upload(source.file);
     return { type: 'input_image', image_url };
   }
 }
 
 export async function cancelFalResponse(responseId) {
+  const agent = getFalAgent();
   const snapshot = await agent.responses.cancel(responseId, cancelOptions);
   return snapshot.fal.phase === 'cancelling' ? agent.responses.wait(responseId, cancelOptions) : snapshot;
 }
 
 export async function streamFalTurn({ prompt, falConversationId, reference, markedReference, action, requiredModel, pending, answer }, onProgress) {
+  const agent = getFalAgent();
   if (pending) {
     const accepted = await agent.responses.answer(pending.responseId, {
       input_request_id: pending.input.id,
@@ -109,7 +119,7 @@ async function watchFalResponse(stream, onProgress, responseId, approved = false
   onProgress('Checking the existing Fal request…');
   try {
     // This is a read-only wait on the same response. Aborting observation never cancels it.
-    return await agent.responses.wait(responseId, {
+    return await getFalAgent().responses.wait(responseId, {
       timeoutMs: Math.max(8000, deadline - Date.now()),
       pollIntervalMs: recoveryPollIntervalMs,
     });

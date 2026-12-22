@@ -60,6 +60,12 @@ For the optional **Improve prompt** button, set `CLOUDFLARE_ACCOUNT_ID` and `CLO
 
 Credentials, the local database, and saved user images are excluded from Git. An HTTP 401 response from Fal indicates an authentication problem, while HTTP 403 may indicate insufficient permissions.
 
+## Render preview deployment
+
+The included `render.yaml` defines a free Node.js web service. Alternatively, create a Render Web Service using this GitHub repository, set the build command to `npm ci`, the start command to `npm run start:server`, and the `HOST` environment variable to `0.0.0.0`. Render supplies the listening port automatically.
+
+This deployment is a preview using temporary SQLite and file storage. Accounts, saved chats, and local image files can be lost when the free service restarts. Migration to hosted PostgreSQL and object storage is required for persistent data. Live image generation and prompt refinement require their respective server-side credentials.
+
 ## Validation
 
 Earlier live Fal checks successfully generated an image with FLUX.1 Schnell and edited an image with Nano Banana 2.1 Edit. Local integration checks covered model routing and fallback, saved-image edits, uploads, marked references, image delivery, chat deletion, and recovery from a dropped Fal stream. The marked-area editing workflow has been checked locally with mocked Fal responses. A live marked-area edit remains to be verified with an authorized Fal key.

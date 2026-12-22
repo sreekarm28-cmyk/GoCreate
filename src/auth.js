@@ -5,7 +5,7 @@ const hashPassword = promisify(scrypt);
 const passwordOptions = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const sessionSeconds = 7 * 24 * 60 * 60;
 const cookieName = 'gocreate_session';
-const cookieOptions = 'Path=/; HttpOnly; SameSite=Strict';
+const cookieOptions = `Path=/; HttpOnly; SameSite=Strict${process.env.RENDER === 'true' ? '; Secure' : ''}`;
 const attempts = [];
 
 function sessionHash(request) {

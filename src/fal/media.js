@@ -1,10 +1,10 @@
-import { agent } from './client.js';
+import { getFalAgent } from './client.js';
 
 const maxImageBytes = 32 * 1024 * 1024;
 
 export async function downloadFalImage(artifact) {
   const imageFile = item => item.files?.find(file => /^image\/(png|jpeg|webp)$/i.test(file.mime_type));
-  const file = imageFile(artifact) ?? imageFile(await agent.artifacts.retrieve(artifact.id, { revision: artifact.revision, timeoutMs: 15000 }));
+  const file = imageFile(artifact) ?? imageFile(await getFalAgent().artifacts.retrieve(artifact.id, { revision: artifact.revision, timeoutMs: 15000 }));
   if (!file) throw new Error('fal returned no supported image file.');
   const url = new URL(file.url);
   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
