@@ -1,4 +1,5 @@
 import { openDatabase } from './database.js';
 
-openDatabase().close();
+const database = await openDatabase();
+await database.close();
 console.log('GoCreate database is ready.');

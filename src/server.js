@@ -1,17 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { currentProfile, handleAuth, sameOrigin } from './auth.js';
-import { dataDirectory, deleteConversation, loadConversations, openDatabase, saveTurn } from './database.js';
+import { deleteConversation, loadConversations, openDatabase, saveTurn } from './database.js';
+import { imageTypes, openImageStorage } from './image-storage.js';
 import { artifactModel } from './fal/client.js';
 import { runFalImageTurn } from './fal/image-turn.js';
 import { downloadFalImage } from './fal/media.js';
 import { modelsForAction } from './fal/models.js';
 import { handlePromptRefinement } from './prompt-refinement.js';
 
-const database = openDatabase();
-const imageDirectory = new URL('images/', dataDirectory);
-const imageTypes = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
+const imageStorage = await openImageStorage();
+const database = await openDatabase();
 const generatedImagePath = /^\/generated\/([\da-f-]{36}\.(png|jpg|webp))$/;
 const activeTurns = new Set();
 
@@ -104,10 +104,8 @@ async function saveFalResult({ snapshot, routing, approvedModel, routingError },
   const artifact = !snapshot.pending_inputs.length && artifacts.find(item => item.media_type === 'image');
   const paths = [];
   async function saveFile(filename, bytes) {
-    await mkdir(imageDirectory, { recursive: true });
-    const path = new URL(filename, imageDirectory);
-    await writeFile(path, bytes, { flag: 'wx' });
-    paths.push(path);
+    await imageStorage.save(filename, bytes);
+    paths.push(filename);
     return `/generated/${filename}`;
   }
   try {
@@ -140,12 +138,12 @@ async function saveFalResult({ snapshot, routing, approvedModel, routingError },
       data.reply = 'fal stopped before completing the request.';
     }
     if (!data.imageUrl) data.reply ||= 'fal did not return a message or an image.';
-    const saved = saveTurn(database, data);
+    const saved = await saveTurn(database, data);
     return data.imageUrl
       ? { type: 'image', ...saved, imageUrl: data.imageUrl, modelId: data.modelId, label: data.modelId }
       : { type: 'reply', ...saved, pending: nextInput };
   } catch (error) {
-    await Promise.allSettled(paths.map(path => unlink(path)));
+    await Promise.allSettled(paths.map(filename => imageStorage.remove(filename)));
     throw error;
   }
 }
@@ -232,9 +230,10 @@ async function handleGeneration(request, response, profileId) {
   if (conversationId !== null && (!Number.isSafeInteger(conversationId) || conversationId <= 0)) {
     return sendJson(response, 400, { error: 'Invalid conversation ID.' });
   }
-  const chat = conversationId === null ? null : database.prepare(
+  const chat = conversationId === null ? null : await database.get(
     'SELECT fal_conversation_id, fal_pending_input FROM chats WHERE id = ? AND user_id = ?',
-  ).get(conversationId, profileId);
+    conversationId, profileId,
+  );
   if (conversationId !== null && !chat) {
     return sendJson(response, 404, { error: 'Conversation not found.' });
   }
@@ -246,9 +245,9 @@ async function handleGeneration(request, response, profileId) {
   if (pending && action !== 'answer') {
     return sendJson(response, 409, { error: 'Answer the pending fal question before sending a new prompt.' });
   }
-  if (action === 'auto' && conversationId !== null && database.prepare(
-    'SELECT 1 FROM images WHERE chat_id = ? LIMIT 1',
-  ).get(conversationId)) {
+  if (action === 'auto' && conversationId !== null && await database.get(
+    'SELECT 1 FROM images WHERE chat_id = ? LIMIT 1', conversationId,
+  )) {
     return sendJson(response, 400, { error: 'Choose New image or select an image to edit before sending.' });
   }
 
@@ -284,28 +283,28 @@ async function handleGeneration(request, response, profileId) {
     if (conversationId === null || !Number.isSafeInteger(parentNumber) || parentNumber <= 0) {
       return sendJson(response, 400, { error: 'Select an image in this conversation to edit.' });
     }
-    const image = database.prepare(
+    const image = await database.get(
       'SELECT file_path, fal_artifact_id FROM images WHERE chat_id = ? AND number = ?',
-    ).get(conversationId, parentNumber);
+      conversationId, parentNumber,
+    );
     const file = image && generatedImagePath.exec(image.file_path);
     if (!file) return sendJson(response, 404, { error: 'The selected image was not found in this conversation.' });
     source = image.fal_artifact_id
       ? { artifactId: image.fal_artifact_id }
-      : { file: new File([await readFile(new URL(file[1], imageDirectory))], file[1], { type: imageTypes[file[2]] }) };
+      : { file: new File([await imageStorage.read(file[1])], file[1], { type: imageTypes[file[2]] }) };
   }
 
   if (chat && activeTurns.has(conversationId)) {
     return sendJson(response, 409, { error: 'A request is already running in this chat.' });
   }
-  if (chat) {
-    const current = database.prepare('SELECT fal_conversation_id, fal_pending_input FROM chats WHERE id = ?')
-      .get(conversationId);
-    if (!current || current.fal_pending_input !== chat.fal_pending_input || current.fal_conversation_id !== chat.fal_conversation_id) {
-      return sendJson(response, 409, { error: 'This chat changed in another tab. Reload GoCreate and try again.' });
-    }
-    activeTurns.add(conversationId);
-  }
+  if (chat) activeTurns.add(conversationId);
   try {
+    if (chat) {
+      const current = await database.get('SELECT fal_conversation_id, fal_pending_input FROM chats WHERE id = ?', conversationId);
+      if (!current || current.fal_pending_input !== chat.fal_pending_input || current.fal_conversation_id !== chat.fal_conversation_id) {
+        return sendJson(response, 409, { error: 'This chat changed in another tab. Reload GoCreate and try again.' });
+      }
+    }
     await sendFalTurn(request, response, {
       profileId, conversationId, prompt, action: pending?.action ?? action, source, parentNumber,
       falConversationId: chat?.fal_conversation_id, pending, answer, upload, markedImage,
@@ -319,23 +318,28 @@ async function handleDeleteConversation(response, profileId, conversationId) {
   if (!Number.isSafeInteger(conversationId)) {
     return sendJson(response, 400, { error: 'Invalid conversation ID.' });
   }
-  const chat = database.prepare('SELECT 1 FROM chats WHERE id = ? AND user_id = ?').get(conversationId, profileId);
+  const chat = await database.get('SELECT 1 FROM chats WHERE id = ? AND user_id = ?', conversationId, profileId);
   if (!chat) return sendJson(response, 404, { error: 'Conversation not found.' });
   if (activeTurns.has(conversationId)) {
     return sendJson(response, 409, { error: 'Wait for the current request to finish before deleting this chat.' });
   }
-  const paths = deleteConversation(database, profileId, conversationId);
-  if (!paths) return sendJson(response, 404, { error: 'Conversation not found.' });
-  for (const path of paths) {
-    const file = generatedImagePath.exec(path);
-    if (!file) continue;
-    try {
-      await unlink(new URL(file[1], imageDirectory));
-    } catch (error) {
-      if (error.code !== 'ENOENT') console.error('Could not remove a local file after deleting a chat.', error.code);
+  activeTurns.add(conversationId);
+  try {
+    const paths = await deleteConversation(database, profileId, conversationId);
+    if (!paths) return sendJson(response, 404, { error: 'Conversation not found.' });
+    for (const path of paths) {
+      const file = generatedImagePath.exec(path);
+      if (!file) continue;
+      try {
+        await imageStorage.remove(file[1]);
+      } catch (error) {
+        console.error('Could not remove an image file after deleting a chat.', error.code ?? 'STORAGE_ERROR');
+      }
     }
+    response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
+  } finally {
+    activeTurns.delete(conversationId);
   }
-  response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
 }
 
 const server = createServer(async (request, response) => {
@@ -345,14 +349,14 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && authAction) {
       return await handleAuth(database, request, response, authAction[1], sendJson);
     }
-    const profile = currentProfile(database, request);
+    const profile = await currentProfile(database, request);
     if (request.method === 'GET' && ((pathname === '/' && !profile) || (pathname === '/login' && profile))) {
       response.writeHead(303, { Location: profile ? '/' : '/login', 'Cache-Control': 'no-store' }).end();
       return;
     }
     if (request.method === 'GET' && pathname === '/api/conversations') {
       if (!profile) return sendJson(response, 401, { error: 'Sign in to open your chats.' });
-      return sendJson(response, 200, { profile, chats: loadConversations(database, profile.id) });
+      return sendJson(response, 200, { profile, chats: await loadConversations(database, profile.id) });
     }
     const conversation = /^\/api\/conversations\/([1-9]\d*)$/.exec(pathname);
     if (request.method === 'DELETE' && conversation) {
@@ -378,12 +382,12 @@ const server = createServer(async (request, response) => {
     }
     const generated = request.method === 'GET' && generatedImagePath.exec(pathname);
     if (generated) {
-      const image = profile && database.prepare(`
+      const image = profile && await database.get(`
         SELECT 1 FROM images JOIN chats ON chats.id = images.chat_id
         WHERE images.file_path = ? AND chats.user_id = ? LIMIT 1
-      `).get(pathname, profile.id);
+      `, pathname, profile.id);
       if (!image) return sendJson(response, 404, { error: 'Image not found.' });
-      const content = await readFile(new URL(generated[1], imageDirectory));
+      const content = await imageStorage.read(generated[1]);
       response.writeHead(200, { 'Content-Type': imageTypes[generated[2]], 'Cache-Control': 'private, no-store' });
       response.end(content);
       return;

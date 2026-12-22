@@ -13,13 +13,15 @@ function sessionHash(request) {
   return cookie ? createHash('sha256').update(cookie[1]).digest('hex') : null;
 }
 
-export function currentProfile(database, request) {
-  return database.prepare(`
-    SELECT users.id, users.display_name AS displayName, users.email
+export async function currentProfile(database, request) {
+  const token = sessionHash(request);
+  if (!token) return null;
+  return database.get(`
+    SELECT users.id, users.display_name AS "displayName", users.email
     FROM sessions
     JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
-  `).get(sessionHash(request), Date.now());
+  `, token, Date.now());
 }
 
 export function sameOrigin(request) {
@@ -31,7 +33,7 @@ export function sameOrigin(request) {
 export async function handleAuth(database, request, response, action, sendJson) {
   if (!sameOrigin(request)) return sendJson(response, 403, { error: 'Request origin is not allowed.' });
   if (action === 'logout') {
-    database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sessionHash(request));
+    await database.run('DELETE FROM sessions WHERE token_hash = ?', sessionHash(request));
     response.setHeader('Set-Cookie', `${cookieName}=; ${cookieOptions}; Max-Age=0`);
     return sendJson(response, 200, { ok: true });
   }
@@ -69,27 +71,28 @@ export async function handleAuth(database, request, response, action, sendJson) 
   while (attempts.length && attempts[0] <= now - 60_000) attempts.shift();
   if (attempts.length >= 12) return sendJson(response, 429, { error: 'Too many attempts. Try again in a minute.' });
   attempts.push(now);
-  const account = database.prepare('SELECT id, password_salt, password_hash FROM users WHERE email = ?').get(email);
+  const account = await database.get('SELECT id, password_salt, password_hash FROM users WHERE email = ?', email);
   const salt = account?.password_salt ?? randomBytes(16).toString('hex');
   const hash = await hashPassword(password, salt, 64, passwordOptions);
   let userId = account?.id;
 
   if (action === 'signup') {
-    const created = database.prepare(`
+    const created = await database.get(`
       INSERT INTO users (display_name, email, password_salt, password_hash)
       VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING
       RETURNING id
-    `).get(displayName, email, salt, hash.toString('hex'));
+    `, displayName, email, salt, hash.toString('hex'));
     if (!created) return sendJson(response, 409, { error: 'An account already uses this email.' });
     userId = created.id;
   } else if (!account || !timingSafeEqual(hash, Buffer.from(account.password_hash, 'hex'))) {
     return sendJson(response, 401, { error: 'Email or password is incorrect.' });
   }
   const token = randomBytes(32).toString('hex');
-  database.prepare('DELETE FROM sessions WHERE expires_at <= ? OR token_hash = ?')
-    .run(now, sessionHash(request));
-  database.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-    .run(createHash('sha256').update(token).digest('hex'), userId, now + sessionSeconds * 1000);
+  await database.transaction(async db => {
+    await db.run('DELETE FROM sessions WHERE expires_at <= ? OR token_hash = ?', now, sessionHash(request));
+    await db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)',
+      createHash('sha256').update(token).digest('hex'), userId, now + sessionSeconds * 1000);
+  });
   response.setHeader('Set-Cookie', `${cookieName}=${token}; ${cookieOptions}; Max-Age=${sessionSeconds}`);
   return sendJson(response, 200, { ok: true });
 }

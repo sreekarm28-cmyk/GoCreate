@@ -31,7 +31,7 @@ For edits and variations, Fal receives two permitted endpoints:
 
 GoCreate automatically approves a single verified image operation when Fal proposes an endpoint permitted for the task. If Fal proposes an endpoint outside that list, the server waits for confirmation that the pending attempt was cancelled, then retries once with Nano Banana 2.1 or Nano Banana 2.1 Edit. The retry preserves the user's prompt and references and requires an exact match to the selected fallback model.
 
-The SDK streams response snapshots to the server, which forwards progress to the browser. Once the image result arrives, the server validates the model, downloads the image, saves the file and its SQLite record, then returns the local image URL to the chat.
+The SDK streams response snapshots to the server, which forwards progress to the browser. Once the image result arrives, the server validates the model, downloads the image, saves the file and its database record, then returns an authenticated image URL to the chat.
 
 ## Version 2
 
@@ -54,17 +54,27 @@ In V1, the editor receives the selected image and the current edit instruction. 
 3. Run `npm run start:server` from the project folder and open the local address printed in the terminal.
 4. Choose **Create an account** to start.
 
-The server calls the fal Agent SDK for chat, image generation, and editing. It streams progress to the browser, creates `data/gocreate-agent.sqlite` at startup, and stores image files in `data/images/`.
+The server calls the fal Agent SDK for chat, image generation, and editing. It streams progress to the browser. By default, it creates `data/gocreate-agent.sqlite` and stores images in `data/images/` locally.
 
 For the optional **Improve prompt** button, set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the server environment. The button uses GPT-OSS 20B on Cloudflare Workers AI.
 
 Credentials, the local database, and saved user images are excluded from Git. An HTTP 401 response from Fal indicates an authentication problem, while HTTP 403 may indicate insufficient permissions.
 
-## Render preview deployment
+## Render deployment
 
 The included `render.yaml` defines a free Node.js web service. Alternatively, create a Render Web Service using this GitHub repository, set the build command to `npm ci`, the start command to `npm run start:server`, and the `HOST` environment variable to `0.0.0.0`. Render supplies the listening port automatically.
 
-This deployment is a preview using temporary SQLite and file storage. Accounts, saved chats, and local image files can be lost when the free service restarts. Migration to hosted PostgreSQL and object storage is required for persistent data. Live image generation and prompt refinement require their respective server-side credentials.
+Create a Supabase project and set these server environment variables in Render:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Supabase Session pooler PostgreSQL connection string (port 5432), with your database password |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_SECRET_KEY` | Supabase server-side secret key |
+| `SUPABASE_STORAGE_BUCKET` | `gocreate-images` |
+| `FAL_KEY` | fal Agent SDK key |
+
+On startup, GoCreate creates the five database tables if needed and initializes a private Supabase Storage bucket. The backend verifies account ownership before serving images. Accounts, chats, and images persist across Render service restarts. A fresh Supabase project starts with an empty history. Optional Cloudflare credentials enable prompt refinement.
 
 ## Validation
 
