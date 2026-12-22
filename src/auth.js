@@ -15,10 +15,9 @@ function sessionHash(request) {
 
 export function currentProfile(database, request) {
   return database.prepare(`
-    SELECT sessions.profile_id AS id, profiles.display_name AS displayName, accounts.email
+    SELECT users.id, users.display_name AS displayName, users.email
     FROM sessions
-    JOIN profiles ON profiles.id = sessions.profile_id
-    JOIN accounts ON accounts.profile_id = sessions.profile_id
+    JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
   `).get(sessionHash(request), Date.now());
 }
@@ -70,35 +69,27 @@ export async function handleAuth(database, request, response, action, sendJson) 
   while (attempts.length && attempts[0] <= now - 60_000) attempts.shift();
   if (attempts.length >= 12) return sendJson(response, 429, { error: 'Too many attempts. Try again in a minute.' });
   attempts.push(now);
-  const account = database.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
+  const account = database.prepare('SELECT id, password_salt, password_hash FROM users WHERE email = ?').get(email);
   const salt = account?.password_salt ?? randomBytes(16).toString('hex');
   const hash = await hashPassword(password, salt, 64, passwordOptions);
-  let profileId = account?.profile_id;
+  let userId = account?.id;
 
   if (action === 'signup') {
-    database.exec('BEGIN IMMEDIATE;');
-    try {
-      if (database.prepare('SELECT 1 FROM accounts WHERE email = ?').get(email)) {
-        database.exec('ROLLBACK;');
-        return sendJson(response, 409, { error: 'An account already uses this email.' });
-      }
-      profileId = database.prepare('INSERT INTO profiles (display_name, email) VALUES (?, ?)')
-        .run(displayName, email).lastInsertRowid;
-      database.prepare('INSERT INTO accounts VALUES (?, ?, ?, ?)')
-        .run(profileId, email, salt, hash.toString('hex'));
-      database.exec('COMMIT;');
-    } catch (error) {
-      database.exec('ROLLBACK;');
-      throw error;
-    }
+    const created = database.prepare(`
+      INSERT INTO users (display_name, email, password_salt, password_hash)
+      VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING
+      RETURNING id
+    `).get(displayName, email, salt, hash.toString('hex'));
+    if (!created) return sendJson(response, 409, { error: 'An account already uses this email.' });
+    userId = created.id;
   } else if (!account || !timingSafeEqual(hash, Buffer.from(account.password_hash, 'hex'))) {
     return sendJson(response, 401, { error: 'Email or password is incorrect.' });
   }
   const token = randomBytes(32).toString('hex');
   database.prepare('DELETE FROM sessions WHERE expires_at <= ? OR token_hash = ?')
     .run(now, sessionHash(request));
-  database.prepare('INSERT INTO sessions VALUES (?, ?, ?)')
-    .run(createHash('sha256').update(token).digest('hex'), profileId, now + sessionSeconds * 1000);
+  database.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+    .run(createHash('sha256').update(token).digest('hex'), userId, now + sessionSeconds * 1000);
   response.setHeader('Set-Cookie', `${cookieName}=${token}; ${cookieOptions}; Max-Age=${sessionSeconds}`);
   return sendJson(response, 200, { ok: true });
 }

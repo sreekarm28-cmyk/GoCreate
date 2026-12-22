@@ -1,62 +1,52 @@
-CREATE TABLE IF NOT EXISTS profiles (
-    id           INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
     display_name TEXT NOT NULL,
-    email        TEXT,
-    bio          TEXT,
-    avatar_path  TEXT
-);
-
-CREATE TABLE IF NOT EXISTS conversations (
-    id         INTEGER PRIMARY KEY,
-    profile_id INTEGER NOT NULL REFERENCES profiles(id),
-    title      TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS accounts (
-    profile_id    INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
-    email         TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
     password_salt TEXT NOT NULL,
     password_hash TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-    token_hash TEXT PRIMARY KEY,
-    profile_id INTEGER NOT NULL REFERENCES accounts(profile_id) ON DELETE CASCADE,
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS images (
-    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    image_number    INTEGER NOT NULL CHECK (image_number > 0),
-    parent_number   INTEGER,
-    file_path       TEXT NOT NULL,
-    prompt          TEXT NOT NULL,
-    context         TEXT NOT NULL,
-    model_id        TEXT NOT NULL,
-    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    PRIMARY KEY (conversation_id, image_number),
-    FOREIGN KEY (conversation_id, parent_number)
-        REFERENCES images(conversation_id, image_number)
-        DEFERRABLE INITIALLY DEFERRED
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    fal_conversation_id TEXT UNIQUE,
+    fal_pending_input TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS messages (
-    id              INTEGER PRIMARY KEY,
-    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    role            TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-    content         TEXT NOT NULL DEFAULT '',
-    image_number    INTEGER,
-    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    FOREIGN KEY (conversation_id, image_number)
-        REFERENCES images(conversation_id, image_number)
-        DEFERRABLE INITIALLY DEFERRED
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    context_image_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (chat_id, id),
+    FOREIGN KEY (chat_id, context_image_id) REFERENCES images(chat_id, id)
 );
 
-CREATE INDEX IF NOT EXISTS messages_by_conversation
-    ON messages(conversation_id, id);
+CREATE TABLE IF NOT EXISTS images (
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL CHECK (number > 0),
+    result_message_id INTEGER UNIQUE,
+    parent_image_id INTEGER,
+    fal_artifact_id TEXT,
+    file_path TEXT NOT NULL UNIQUE,
+    model_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (chat_id, id),
+    UNIQUE (chat_id, number),
+    FOREIGN KEY (chat_id, result_message_id) REFERENCES messages(chat_id, id),
+    FOREIGN KEY (chat_id, parent_image_id) REFERENCES images(chat_id, id)
+);
 
-CREATE INDEX IF NOT EXISTS conversations_by_profile
-    ON conversations(profile_id, id);
+CREATE INDEX IF NOT EXISTS chats_by_user ON chats(user_id, id);
+CREATE INDEX IF NOT EXISTS messages_by_image_context ON messages(chat_id, context_image_id, id);

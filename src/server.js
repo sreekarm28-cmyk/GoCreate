@@ -2,13 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { currentProfile, handleAuth, sameOrigin } from './auth.js';
-import { dataDirectory, getChatContext, loadConversations, openDatabase, saveTurn } from './database.js';
-import { decideChatAction, editingModel, generateImage } from './image-models.js';
+import { dataDirectory, deleteConversation, loadConversations, openDatabase, saveTurn } from './database.js';
+import { artifactModel } from './fal/client.js';
+import { runFalImageTurn } from './fal/image-turn.js';
+import { downloadFalImage } from './fal/media.js';
+import { modelsForAction } from './fal/models.js';
+import { handlePromptRefinement } from './prompt-refinement.js';
 
 const database = openDatabase();
 const imageDirectory = new URL('images/', dataDirectory);
 const imageTypes = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 const generatedImagePath = /^\/generated\/([\da-f-]{36}\.(png|jpg|webp))$/;
+const activeTurns = new Set();
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html']],
@@ -16,6 +21,8 @@ const publicFiles = new Map([
   ['/login.js', ['login.js', 'text/javascript']],
   ['/chat.js', ['chat.js', 'text/javascript']],
   ['/generation.js', ['generation.js', 'text/javascript']],
+  ['/prompt-refinement.js', ['prompt-refinement.js', 'text/javascript']],
+  ['/image-markup.js', ['image-markup.js', 'text/javascript']],
   ['/comparison.js', ['comparison.js', 'text/javascript']],
   ['/gallery.js', ['gallery.js', 'text/javascript']],
   ['/profile.js', ['profile.js', 'text/javascript']],
@@ -36,6 +43,145 @@ function imageExtension(bytes) {
   return null;
 }
 
+async function readAttachedImage(file) {
+  if (!(file instanceof File) || file.size < 1 || file.size > 8 * 1024 * 1024) return null;
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const extension = imageExtension(bytes);
+  return extension ? { bytes, extension } : null;
+}
+
+function getFalAnswer(pending, { inputId, decision, answers }) {
+  const input = pending?.input;
+  if (!input || input.id !== inputId) return null;
+  if (input.kind === 'approval') {
+    if (decision === 'approve' && !modelsForAction(pending.action).includes(pending.model)) return null;
+    return input.accepted_answers.includes(decision) ? { kind: 'approval', decision } : null;
+  }
+  if (!Array.isArray(answers) || answers.length !== input.questions.length) return null;
+  const items = [];
+  for (const question of input.questions) {
+    const answer = answers.find(item => item?.question_id === question.id);
+    const ids = answer?.selected_option_ids;
+    const text = typeof answer?.text === 'string' ? answer.text.trim() : '';
+    if (!Array.isArray(ids) || ids.length > (question.multiple ? 20 : 1) ||
+        new Set(ids).size !== ids.length || ids.some(id => !question.options.some(option => option.id === id)) ||
+        (text && (!question.allow_text || text.length > 2000)) || (!text && !ids.length)) return null;
+    items.push({ question_id: question.id, selected_option_ids: ids, ...(text ? { text } : {}) });
+  }
+  return { kind: 'answers', answers: items };
+}
+
+function falError(error) {
+  if (error.code === 'FAL_RESULT_UNAVAILABLE') return 'GoCreate could not retrieve the final result. The existing request may still finish on Fal.';
+  if (error.status === 401 || error.status === 403) return 'fal denied the request. Check that FAL_KEY has Agent SDK access and permission for the requested feature.';
+  if (error.status === 429) return 'fal limited the request. Check the key’s quota and try again later.';
+  if (error.status === 402) return 'fal reported that this key has insufficient credit.';
+  if (error.status === 409) return 'fal could not resume this request because its state changed.';
+  return 'GoCreate could not complete the fal request. Check the key and try again.';
+}
+
+async function saveFalResult({ snapshot, routing, approvedModel, routingError }, turn) {
+  const { upload, pending, answer, action, markedImage, ...savedTurn } = turn;
+  let nextInput = snapshot.pending_inputs[0];
+  const allowed = modelsForAction(action);
+  const data = { ...savedTurn, falConversationId: snapshot.fal.conversation_id, reply: routingError ?? snapshot.output_text.trim() };
+  if (nextInput?.kind === 'approval') {
+    data.reply = routingError ?? (approvedModel
+      ? 'GoCreate already approved one image operation for this request.'
+      : 'GoCreate could not automatically verify and approve this image operation.');
+    nextInput = nextInput.accepted_answers.includes('reject')
+      ? { ...nextInput, prompt: 'Decline this step and try a new request.', accepted_answers: ['reject'] }
+      : undefined;
+  }
+  if (nextInput) {
+    data.pending = {
+      input: nextInput, responseId: snapshot.id, action, parentNumber: data.parentNumber, approvedModel, routing,
+    };
+    data.reply ||= nextInput.prompt;
+  }
+
+  const artifacts = snapshot.final_artifacts.length ? snapshot.final_artifacts : snapshot.artifacts;
+  const artifact = !snapshot.pending_inputs.length && artifacts.find(item => item.media_type === 'image');
+  const paths = [];
+  async function saveFile(filename, bytes) {
+    await mkdir(imageDirectory, { recursive: true });
+    const path = new URL(filename, imageDirectory);
+    await writeFile(path, bytes, { flag: 'wx' });
+    paths.push(path);
+    return `/generated/${filename}`;
+  }
+  try {
+    if (upload) data.uploadedImageUrl = await saveFile(upload.filename, upload.bytes);
+    if (artifact && answer?.decision !== 'reject') {
+      const reported = artifactModel(snapshot, artifact);
+      const model = reported ?? approvedModel;
+      if (routing?.requiredModel && model !== routing.requiredModel) {
+        data.reply = `GoCreate could not verify that Fal used ${routing.requiredModel} on the retry. The image was not saved.`;
+      } else if (!allowed.includes(model)) {
+        data.reply = 'GoCreate could not verify that Fal used one of the approved models. The image was not saved.';
+      } else {
+        try {
+          const bytes = await downloadFalImage(artifact);
+          const extension = imageExtension(bytes);
+          if (!extension) throw new Error('Unsupported fal image format.');
+          data.imageUrl = await saveFile(`${randomUUID()}.${extension}`, bytes);
+          data.modelId = model;
+          data.falArtifactId = artifact.id;
+          // The Agent's last text can still describe the approval step after the image arrives.
+          data.reply = action === 'edit' ? 'Image edited' : 'Image generated';
+        } catch {
+          data.reply = 'fal generated the image, but GoCreate could not save it.';
+        }
+      }
+    }
+    if (!nextInput && answer?.decision === 'reject') {
+      data.reply = 'Generation declined.';
+    } else if (!routingError && !data.imageUrl && !artifact && snapshot.status !== 'completed' && !snapshot.pending_inputs.length) {
+      data.reply = 'fal stopped before completing the request.';
+    }
+    if (!data.imageUrl) data.reply ||= 'fal did not return a message or an image.';
+    const saved = saveTurn(database, data);
+    return data.imageUrl
+      ? { type: 'image', ...saved, imageUrl: data.imageUrl, modelId: data.modelId, label: data.modelId }
+      : { type: 'reply', ...saved, pending: nextInput };
+  } catch (error) {
+    await Promise.allSettled(paths.map(path => unlink(path)));
+    throw error;
+  }
+}
+
+async function sendFalTurn(request, response, turn) {
+  const streaming = request.headers.accept?.includes('application/x-ndjson');
+  let heartbeat;
+  function emit(event) {
+    if (streaming && !response.destroyed && !response.writableEnded) response.write(JSON.stringify(event) + '\n');
+  }
+  if (streaming) {
+    response.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    });
+    response.flushHeaders();
+    heartbeat = setInterval(() => emit({ type: 'heartbeat' }), 15000);
+  }
+  try {
+    const report = text => emit({ type: 'progress', text });
+    const outcome = await runFalImageTurn(turn, report);
+    if (outcome.snapshot.artifacts.length) emit({ type: 'progress', text: 'Saving your image…' });
+    const result = await saveFalResult(outcome, turn);
+    if (streaming) emit({ type: 'result', result });
+    else sendJson(response, 200, result);
+  } catch (error) {
+    const message = falError(error);
+    if (streaming) emit({ type: 'error', error: message });
+    else sendJson(response, error.status === 429 ? 429 : 502, { error: message });
+  } finally {
+    clearInterval(heartbeat);
+    if (streaming && !response.destroyed) response.end();
+  }
+}
+
 async function handleGeneration(request, response, profileId) {
   const contentType = request.headers['content-type'] ?? '';
   const multipart = /^multipart\/form-data\s*;/i.test(contentType);
@@ -44,7 +190,7 @@ async function handleGeneration(request, response, profileId) {
     return sendJson(response, 415, { error: 'Send JSON or an image attachment with your prompt.' });
   }
 
-  const maxBody = multipart ? 10 * 1024 * 1024 : 16 * 1024;
+  const maxBody = multipart ? 18 * 1024 * 1024 : 16 * 1024;
   const chunks = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -80,46 +226,57 @@ async function handleGeneration(request, response, profileId) {
   const { prompt } = input;
   const conversationId = input.conversationId ?? null;
   const action = input.imageAction === undefined ? 'auto' : input.imageAction?.type;
-  if (!['auto', 'new', 'edit'].includes(action)) {
+  if (!['auto', 'new', 'edit', 'answer'].includes(action)) {
     return sendJson(response, 400, { error: 'Choose New image or select an image to edit.' });
   }
   if (conversationId !== null && (!Number.isSafeInteger(conversationId) || conversationId <= 0)) {
     return sendJson(response, 400, { error: 'Invalid conversation ID.' });
   }
-  if (conversationId !== null && !database.prepare(
-    'SELECT id FROM conversations WHERE id = ? AND profile_id = ?',
-  ).get(conversationId, profileId)) {
+  const chat = conversationId === null ? null : database.prepare(
+    'SELECT fal_conversation_id, fal_pending_input FROM chats WHERE id = ? AND user_id = ?',
+  ).get(conversationId, profileId);
+  if (conversationId !== null && !chat) {
     return sendJson(response, 404, { error: 'Conversation not found.' });
   }
+  const pending = chat?.fal_pending_input ? JSON.parse(chat.fal_pending_input) : null;
+  const answer = action === 'answer' && getFalAnswer(pending, input.imageAction);
+  if (action === 'answer' && !answer) {
+    return sendJson(response, 400, { error: 'Answer the current fal question using its controls.' });
+  }
+  if (pending && action !== 'answer') {
+    return sendJson(response, 409, { error: 'Answer the pending fal question before sending a new prompt.' });
+  }
   if (action === 'auto' && conversationId !== null && database.prepare(
-    'SELECT 1 FROM images WHERE conversation_id = ? LIMIT 1',
+    'SELECT 1 FROM images WHERE chat_id = ? LIMIT 1',
   ).get(conversationId)) {
     return sendJson(response, 400, { error: 'Choose New image or select an image to edit before sending.' });
   }
 
-  let parentNumber = null;
-  let sourceImage = null;
+  if (!process.env.FAL_KEY?.trim()) {
+    return sendJson(response, 503, { error: 'Set FAL_KEY in the GoCreate server environment.' });
+  }
+
+  let parentNumber = pending?.parentNumber ?? null;
+  let source;
   let upload;
+  let markedImage;
   if (multipart) {
-    const reference = form.get('reference');
-    if (!(reference instanceof File) || reference.size > 1024 * 1024) {
-      return sendJson(response, 400, { error: 'GoCreate could not read the edit reference.' });
+    const original = form.get('original');
+    const marked = form.get('marked');
+    const selected = form.has('imageId');
+    if (selected ? original !== null || marked === null : original === null) {
+      return sendJson(response, 400, { error: 'Choose an original image for the edit.' });
     }
-    const referenceBytes = Buffer.from(await reference.arrayBuffer());
-    if (referenceBytes.length < 24 || imageExtension(referenceBytes) !== 'png' ||
-        referenceBytes.readUInt32BE(16) >= 512 || referenceBytes.readUInt32BE(20) >= 512) {
-      return sendJson(response, 400, { error: 'The edit reference must be a PNG smaller than 512 × 512 pixels.' });
+    if (original !== null) {
+      const image = await readAttachedImage(original);
+      if (!image) return sendJson(response, 400, { error: 'Attach a valid PNG, JPEG, or WebP image up to 8 MB.' });
+      upload = { bytes: image.bytes, filename: `${randomUUID()}.${image.extension}` };
+      source = { file: new File([image.bytes], upload.filename, { type: imageTypes[image.extension] }) };
     }
-    sourceImage = new File([referenceBytes], 'reference.png', { type: 'image/png' });
-    if (form.has('original')) {
-      const original = form.get('original');
-      if (!(original instanceof File) || original.size > 8 * 1024 * 1024 || form.has('imageId')) {
-        return sendJson(response, 400, { error: 'Attach one image up to 8 MB.' });
-      }
-      const originalBytes = Buffer.from(await original.arrayBuffer());
-      const extension = imageExtension(originalBytes);
-      if (!extension) return sendJson(response, 400, { error: 'Attach a valid PNG, JPEG, or WebP image.' });
-      upload = { bytes: originalBytes, filename: `${randomUUID()}.${extension}` };
+    if (marked !== null) {
+      const image = await readAttachedImage(marked);
+      if (!image) return sendJson(response, 400, { error: 'The marked image must be a valid image up to 8 MB.' });
+      markedImage = new File([image.bytes], `marked-area.${image.extension}`, { type: imageTypes[image.extension] });
     }
   }
   if (action === 'edit' && !upload) {
@@ -127,75 +284,58 @@ async function handleGeneration(request, response, profileId) {
     if (conversationId === null || !Number.isSafeInteger(parentNumber) || parentNumber <= 0) {
       return sendJson(response, 400, { error: 'Select an image in this conversation to edit.' });
     }
-    const source = database.prepare(
-      'SELECT file_path FROM images WHERE conversation_id = ? AND image_number = ?',
+    const image = database.prepare(
+      'SELECT file_path, fal_artifact_id FROM images WHERE chat_id = ? AND number = ?',
     ).get(conversationId, parentNumber);
-    const file = source && generatedImagePath.exec(source.file_path);
+    const file = image && generatedImagePath.exec(image.file_path);
     if (!file) return sendJson(response, 404, { error: 'The selected image was not found in this conversation.' });
-    if (!sourceImage) return sendJson(response, 400, { error: 'Refresh GoCreate so it can prepare the selected image for editing.' });
+    source = image.fal_artifact_id
+      ? { artifactId: image.fal_artifact_id }
+      : { file: new File([await readFile(new URL(file[1], imageDirectory))], file[1], { type: imageTypes[file[2]] }) };
   }
 
-  const { CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: token } = process.env;
-  if (!accountId || !token) {
-    return sendJson(response, 503, { error: 'Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN on the GoCreate server.' });
+  if (chat && activeTurns.has(conversationId)) {
+    return sendJson(response, 409, { error: 'A request is already running in this chat.' });
   }
-
-  let model;
-  let bytes;
-  let imagePrompt = prompt;
-  try {
-    if (action === 'edit') {
-      model = editingModel;
-      const resolvedPrompt = form?.get('imagePrompt');
-      if (typeof resolvedPrompt === 'string' && resolvedPrompt.trim() && resolvedPrompt.length <= 2000) {
-        imagePrompt = resolvedPrompt;
-      }
-    } else {
-      const context = getChatContext(database, conversationId);
-      const decision = await decideChatAction({ prompt, ...context, forceNew: action === 'new' }, accountId, token);
-      if (decision.action === 'reply') {
-        const saved = saveTurn(database, { profileId, conversationId, prompt, reply: decision.text });
-        return sendJson(response, 200, { type: 'reply', ...saved });
-      }
-      if (decision.action === 'edit') {
-        return sendJson(response, 400, { error: 'Select an image to edit before sending.' });
-      }
-      model = decision.model;
-      imagePrompt = decision.imagePrompt;
+  if (chat) {
+    const current = database.prepare('SELECT fal_conversation_id, fal_pending_input FROM chats WHERE id = ?')
+      .get(conversationId);
+    if (!current || current.fal_pending_input !== chat.fal_pending_input || current.fal_conversation_id !== chat.fal_conversation_id) {
+      return sendJson(response, 409, { error: 'This chat changed in another tab. Reload GoCreate and try again.' });
     }
-    bytes = await generateImage(imagePrompt, model, accountId, token, sourceImage);
-  } catch (error) {
-    const message = error.message.startsWith('Cloudflare ')
-      ? error.message
-      : 'GoCreate could not complete the request to the model provider.';
-    return sendJson(response, error.status === 429 ? 429 : 502, { error: message });
+    activeTurns.add(conversationId);
   }
-  const extension = imageExtension(bytes);
-  if (!extension) return sendJson(response, 502, { error: 'Cloudflare returned an unsupported image format.' });
-  const filename = `${randomUUID()}.${extension}`;
-  const imagePath = new URL(filename, imageDirectory);
-  const imageUrl = `/generated/${filename}`;
-  await mkdir(imageDirectory, { recursive: true });
-  await writeFile(imagePath, bytes, { flag: 'wx' });
-
-  let saved;
-  let uploadPath;
   try {
-    let uploadedImageUrl = null;
-    if (upload) {
-      const path = new URL(upload.filename, imageDirectory);
-      await writeFile(path, upload.bytes, { flag: 'wx' });
-      uploadPath = path;
-      uploadedImageUrl = `/generated/${upload.filename}`;
-    }
-    saved = saveTurn(database, {
-      profileId, conversationId, prompt, modelId: model.id, imageUrl, parentNumber, uploadedImageUrl, imagePrompt,
+    await sendFalTurn(request, response, {
+      profileId, conversationId, prompt, action: pending?.action ?? action, source, parentNumber,
+      falConversationId: chat?.fal_conversation_id, pending, answer, upload, markedImage,
     });
-  } catch (error) {
-    await Promise.allSettled(uploadPath ? [unlink(imagePath), unlink(uploadPath)] : [unlink(imagePath)]);
-    throw error;
+  } finally {
+    if (chat) activeTurns.delete(conversationId);
   }
-  return sendJson(response, 200, { type: 'image', ...saved, imageUrl, modelId: model.id, label: model.id.split('/').at(-1) });
+}
+
+async function handleDeleteConversation(response, profileId, conversationId) {
+  if (!Number.isSafeInteger(conversationId)) {
+    return sendJson(response, 400, { error: 'Invalid conversation ID.' });
+  }
+  const chat = database.prepare('SELECT 1 FROM chats WHERE id = ? AND user_id = ?').get(conversationId, profileId);
+  if (!chat) return sendJson(response, 404, { error: 'Conversation not found.' });
+  if (activeTurns.has(conversationId)) {
+    return sendJson(response, 409, { error: 'Wait for the current request to finish before deleting this chat.' });
+  }
+  const paths = deleteConversation(database, profileId, conversationId);
+  if (!paths) return sendJson(response, 404, { error: 'Conversation not found.' });
+  for (const path of paths) {
+    const file = generatedImagePath.exec(path);
+    if (!file) continue;
+    try {
+      await unlink(new URL(file[1], imageDirectory));
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Could not remove a local file after deleting a chat.', error.code);
+    }
+  }
+  response.writeHead(204, { 'Cache-Control': 'no-store' }).end();
 }
 
 const server = createServer(async (request, response) => {
@@ -214,6 +354,13 @@ const server = createServer(async (request, response) => {
       if (!profile) return sendJson(response, 401, { error: 'Sign in to open your chats.' });
       return sendJson(response, 200, { profile, chats: loadConversations(database, profile.id) });
     }
+    const conversation = /^\/api\/conversations\/([1-9]\d*)$/.exec(pathname);
+    if (request.method === 'DELETE' && conversation) {
+      if (!profile || !sameOrigin(request)) {
+        return sendJson(response, profile ? 403 : 401, { error: 'Sign in to delete your chat from GoCreate.' });
+      }
+      return await handleDeleteConversation(response, profile.id, Number(conversation[1]));
+    }
     if (request.method === 'POST' && pathname === '/api/generate') {
       if (!profile || !sameOrigin(request)) {
         request.resume();
@@ -222,11 +369,18 @@ const server = createServer(async (request, response) => {
       await handleGeneration(request, response, profile.id);
       return;
     }
+    if (request.method === 'POST' && pathname === '/api/refine-prompt') {
+      if (!profile || !sameOrigin(request)) {
+        request.resume();
+        return sendJson(response, profile ? 403 : 401, { error: 'Sign in to improve a prompt.' });
+      }
+      return await handlePromptRefinement(request, response, profile.id, sendJson);
+    }
     const generated = request.method === 'GET' && generatedImagePath.exec(pathname);
     if (generated) {
       const image = profile && database.prepare(`
-        SELECT 1 FROM images JOIN conversations ON conversations.id = images.conversation_id
-        WHERE images.file_path = ? AND conversations.profile_id = ? LIMIT 1
+        SELECT 1 FROM images JOIN chats ON chats.id = images.chat_id
+        WHERE images.file_path = ? AND chats.user_id = ? LIMIT 1
       `).get(pathname, profile.id);
       if (!image) return sendJson(response, 404, { error: 'Image not found.' });
       const content = await readFile(new URL(generated[1], imageDirectory));
@@ -242,7 +396,8 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
     response.end(content);
   } catch {
-    sendJson(response, 500, { error: 'GoCreate could not complete the request.' });
+    if (!response.headersSent) sendJson(response, 500, { error: 'GoCreate could not complete the request.' });
+    else response.end();
   }
 });
 

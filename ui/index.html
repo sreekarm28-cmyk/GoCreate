@@ -9,6 +9,8 @@
   <script defer src="generation.js"></script>
   <script defer src="comparison.js"></script>
   <script defer src="gallery.js"></script>
+  <script defer src="prompt-refinement.js"></script>
+  <script defer src="image-markup.js"></script>
   <script defer src="chat.js"></script>
   <script defer src="profile.js"></script>
 </head>
@@ -47,10 +49,16 @@
       <div id="messages" aria-live="polite"></div>
     </section>
     <form id="composer">
+      <div id="composer-tools">
+        <div id="mark-area-tool">
+          <button type="button" id="mark-area-button" aria-expanded="false" aria-controls="image-choices" title="Choose an image and draw where you want to edit">Mark area</button>
+        </div>
+      </div>
       <div id="edit-target" hidden>
         <div class="edit-target-chip">
           <img id="edit-target-thumbnail" alt="">
           <span id="edit-target-label"></span>
+          <button type="button" id="clear-marked-area" hidden>Clear marks</button>
           <button type="button" id="clear-edit-target" aria-label="Clear selected image">×</button>
         </div>
       </div>
@@ -60,6 +68,9 @@
       </button>
       <input hidden type="file" id="reference" accept="image/png,image/jpeg,image/webp">
       <textarea id="prompt" rows="1" aria-label="Your message" placeholder="Describe your idea…" autocomplete="off" maxlength="2000"></textarea>
+      <button type="button" id="refine-prompt" aria-label="Improve prompt" title="Improve prompt" aria-haspopup="dialog">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3c0 4 2 6 6 6-4 0-6 2-6 6 0-4-2-6-6-6 4 0 6-2 6-6ZM18 13c0 2 1 3 3 3-2 0-3 1-3 3 0-2-1-3-3-3 2 0 3-1 3-3Z"/></svg>
+      </button>
       <div id="image-picker">
         <button type="button" id="image-picker-toggle" aria-label="Choose image target" aria-expanded="false" aria-controls="image-choices" title="Choose image target">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1"/><path d="m4 17 5-5 3 3 3.5-4 4.5 6"/></svg>
@@ -69,6 +80,28 @@
       <button class="send" aria-label="Send message">↑</button>
     </form>
   </main>
+  <dialog id="delete-chat-dialog" aria-labelledby="delete-chat-title" aria-describedby="delete-chat-description">
+    <h2 id="delete-chat-title">Delete chat?</h2>
+    <p id="delete-chat-name"></p>
+    <p id="delete-chat-description">This permanently removes the chat and its images from GoCreate.</p>
+    <p id="delete-chat-status" role="status" hidden></p>
+    <form id="delete-chat-form" class="comparison-actions">
+      <button type="button" id="cancel-delete-chat" autofocus>Cancel</button>
+      <button type="submit" id="confirm-delete-chat">Delete chat</button>
+    </form>
+  </dialog>
+  <dialog id="prompt-review" aria-labelledby="prompt-review-title">
+    <header class="comparison-header">
+      <h2 id="prompt-review-title">Improve prompt</h2>
+      <form method="dialog"><button class="comparison-close" aria-label="Close prompt suggestion">×</button></form>
+    </header>
+    <p id="prompt-review-status" role="status"></p>
+    <blockquote id="prompt-suggestion" hidden></blockquote>
+    <form method="dialog" class="comparison-actions">
+      <button autofocus>Keep my draft</button>
+      <button id="use-prompt" class="primary" type="button" hidden>Use suggestion</button>
+    </form>
+  </dialog>
   <dialog id="image-comparison" aria-labelledby="comparison-title">
     <header class="comparison-header">
       <h2 id="comparison-title" tabindex="-1">Compare images</h2>
@@ -96,6 +129,20 @@
       <button id="viewer-fit" type="button">Fit</button>
       <button id="viewer-in" type="button" aria-label="Zoom in">+</button>
       <output id="viewer-level" aria-label="Zoom level">100%</output>
+    </footer>
+  </dialog>
+  <dialog id="image-markup" aria-labelledby="markup-title">
+    <header class="comparison-header">
+      <h2 id="markup-title">Mark an area</h2>
+      <form method="dialog"><button class="comparison-close" aria-label="Close drawing tool">×</button></form>
+    </header>
+    <p id="markup-status" role="status">Paint over the area you want to change.</p>
+    <div id="markup-stage"><canvas id="markup-canvas" aria-label="Draw over the part of the image you want to edit" hidden></canvas></div>
+    <footer class="markup-controls">
+      <label>Brush <input id="markup-brush" type="range" min="8" max="100" value="30"></label>
+      <button type="button" id="markup-undo" disabled>Undo</button>
+      <button type="button" id="markup-clear" disabled>Clear</button>
+      <button type="button" class="primary" id="markup-use" disabled>Use marked area</button>
     </footer>
   </dialog>
   <main id="gallery" hidden>

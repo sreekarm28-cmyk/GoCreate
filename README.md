@@ -1,24 +1,45 @@
 # GoCreate
 
-GoCreate is a web app for creating and editing images through chat. Describe an image to create it. When you like a result and want to change one detail, choose that image, describe the change, and compare the edit with the original. Both versions stay in the chat so you can come back later.
+GoCreate is a chat-based creative image app built with the fal Agent SDK. Describe an idea, generate an image, select a previous result for editing, or paint over the area you want to change. Original images and their edits remain in the conversation and gallery for later comparison.
 
 ## Version 1
 
-- **Create images in chat.** Describe what you want. Long prompts wrap as you type. Press **Enter** to send or **Shift+Enter** to add a line break. GoCreate chooses an image model and shows the result in the conversation.
+- **Create images in chat.** Describe what you want. Fal Agent chooses from the approved generation models. Press **Enter** to send or **Shift+Enter** to add a line break, and follow the progress in the conversation.
+- **Improve a draft prompt.** The optional sparkle button offers a rewrite or asks for a missing detail. You decide whether to use the suggestion before sending.
 - **Choose what to work on.** After the first image, pressing Send without a selection opens the picker. Choose **New image** to start a different design, select a numbered image to edit it, or attach a file to edit that file.
 - **Edit one image at a time.** Choose a numbered image above the chat or upload one PNG, JPEG, or WebP file up to 8 MB. GoCreate keeps the original and gives the edited result its own image number.
-- **Track each image and its edits.** GoCreate saves what you requested, the instruction it sent to the model, and which image an edit came from. See [how this works with several images in one chat](#how-gocreate-keeps-track-of-images).
-- **Sign in and reopen saved chats.** Create a local account and sign in to see your saved conversations in the sidebar. You can also customize your profile and photo in the browser.
+- **Mark an area to edit.** Click **Mark area** above the chat input, select or upload an image, and use the adjustable brush, Undo and Clear to identify a region. Click **Use marked area** and describe the change. The original and marked reference are sent to Fal as visual guidance for the edit. Results may vary outside the marked area.
+- **Track each image and its edits.** GoCreate saves your request, the model used, and which image an edit came from. See [how this works with several images in one chat](#how-gocreate-keeps-track-of-images).
+- **Sign in and manage saved chats.** Create a local account and sign in to see your conversations in the sidebar. Delete a chat and its saved images after confirming. You can also customize your profile and photo in the browser.
 - **Zoom and compare.** Double-click a result or select **Zoom** to inspect it in a larger viewer. Open **Compare** to see two to four images from the same chat side by side.
 - **Find images in My Gallery.** Browse uploads, generated images, and edits across your chats. Each image shows its date and chat number and links back to that conversation.
-- **Retry after an error.** GoCreate shows the error in chat and restores your prompt and image selection if you haven't started another message.
+- **Recover a stalled generation feed.** If the Fal stream disconnects or goes quiet, the server checks the original response ID for a finished result. This recovery continues the same request and saves its image when available.
+
+## Fal Agent integration
+
+The Node.js backend sends the user's prompt and any reference images to the fal Agent SDK. For new images, Fal receives these four permitted endpoints:
+
+- `fal-ai/flux/schnell`
+- `fal-ai/flux/dev`
+- `google/nano-banana-2.1`
+- `openai/gpt-image-2`
+
+For edits and variations, Fal receives two permitted endpoints:
+
+- `google/nano-banana-2.1/edit`
+- `openai/gpt-image-2/edit`
+
+GoCreate automatically approves a single verified image operation when Fal proposes an endpoint permitted for the task. If Fal proposes an endpoint outside that list, the server waits for confirmation that the pending attempt was cancelled, then retries once with Nano Banana 2.1 or Nano Banana 2.1 Edit. The retry preserves the user's prompt and references and requires an exact match to the selected fallback model.
+
+The SDK streams response snapshots to the server, which forwards progress to the browser. Once the image result arrives, the server validates the model, downloads the image, saves the file and its SQLite record, then returns the local image URL to the chat.
 
 ## Version 2
 
 1. **Combine two or more images into a new design.** A user could select two or more images and say, “Use the layout from Image 1 and the colors from Image 2 to make a new poster.” GoCreate would send both images as examples for the model to work from and save which images informed the result.
 2. **Talk through an idea before making an image.** A user could ask, “Give me three poster ideas for a sci-fi thriller.” GoCreate would suggest ideas, compare how well they fit the goal, and refine the user's choice over several messages. It would generate the image when the user asks.
 3. **Remember decisions for each design.** GoCreate would keep the discussion in a draft before the image exists, then link it to the finished design. When the user later says “Make the title bigger,” GoCreate could pull in earlier decisions for that image, such as keeping the title white or leaving space for credits. Each design would keep its own history, even when several are discussed in one chat.
-4. **Make a short video from a finished image.** A user could turn a poster they already like into an animated teaser.
+4. **Make a short video from a finished image.** A user could turn a poster they already like into an animated teaser, subject to video model access.
+5. **Resume saved generation jobs.** Persist in-progress requests so users can recover results after restarting the app.
 
 ## How GoCreate keeps track of images
 
@@ -28,15 +49,17 @@ In V1, the editor receives the selected image and the current edit instruction. 
 
 ## Run locally
 
-1. Install Node.js 22.18 or later and clone this repository.
-2. Copy `.env.example` to `.env`. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for Cloudflare Workers AI. `PORT` is optional and defaults to `8000`.
+1. Install Node.js 22.22 or later, clone this repository, and run `npm ci`.
+2. Copy `.env.example` to `.env` and set `FAL_KEY` to a key with fal Agent SDK access, storage access for reference images, and permission to use the listed models. `PORT` is optional and defaults to `8000`.
 3. Run `npm run start:server` from the project folder and open the local address printed in the terminal.
 4. Choose **Create an account** to start.
 
-The Node.js server uses GPT-OSS 20B to choose among five image generation models and FLUX.2 Klein 4B for edits. It creates the local SQLite database at startup and stores image files in `data/images/`.
+The server calls the fal Agent SDK for chat, image generation, and editing. It streams progress to the browser, creates `data/gocreate-agent.sqlite` at startup, and stores image files in `data/images/`.
 
-## Assignment status
+For the optional **Improve prompt** button, set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the server environment. The button uses GPT-OSS 20B on Cloudflare Workers AI.
 
-I attempted to connect GoCreate to the fal Agent API, but I couldn't get it working with my account. The smallest fal credit purchase shown to me was $10, which was outside my budget for this assignment. I used Cloudflare Workers AI to build the image creation and editing flow, so the fal Agent SDK requirement remains unmet.
+Credentials, the local database, and saved user images are excluded from Git. An HTTP 401 response from Fal indicates an authentication problem, while HTTP 403 may indicate insufficient permissions.
 
-If you’re able to consider an alternative implementation, I’d appreciate you reviewing this version. It shows the workflow I prioritized for users: create an image in chat, edit a specific version, compare the results, and return to them later.
+## Validation
+
+Earlier live Fal checks successfully generated an image with FLUX.1 Schnell and edited an image with Nano Banana 2.1 Edit. Local integration checks covered model routing and fallback, saved-image edits, uploads, marked references, image delivery, chat deletion, and recovery from a dropped Fal stream. The marked-area editing workflow has been checked locally with mocked Fal responses. A live marked-area edit remains to be verified with an authorized Fal key.

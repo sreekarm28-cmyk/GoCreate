@@ -32,13 +32,17 @@ h1 { font-weight: 500; font-size: clamp(38px, 4.2vw, 68px); line-height: 1.08; m
 .primary:hover, .send:hover { background: #21563a; }
 aside .primary { margin-top: 16px; text-align: left; }
 #history { flex: 1; overflow-y: auto; }
-#history button, .account a { display: block; width: 100%; padding: 8px; text-align: left; border-radius: 6px; }
-#history button { display: flex; align-items: center; gap: 9px; border: 1px solid #9eac78; margin-bottom: 6px; }
-#history button { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#history button::before { content: "▢"; margin-right: 10px; color: var(--ink); }
-#history button.has-thumbnail::before { display: none; }
+.account a { display: block; width: 100%; padding: 8px; text-align: left; border-radius: 6px; }
+.history-entry { display: flex; align-items: stretch; border: 1px solid #9eac78; border-radius: 6px; margin-bottom: 6px; }
+.history-open { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; padding: 8px; text-align: left; border-radius: 5px 0 0 5px; }
+.history-open span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-open::before { content: "▢"; color: var(--ink); }
+.history-open.has-thumbnail::before { display: none; }
+.history-delete { flex: 0 0 auto; padding: 0 7px; font-size: 12px; color: #6c2626; border-radius: 0 5px 5px 0; }
+.history-delete:hover:not(:disabled) { background: #f4dad2; }
+.history-delete:disabled { opacity: .55; cursor: default; }
 .history-thumb { flex: 0 0 34px; width: 34px; height: 34px; object-fit: cover; border-radius: 7px; }
-[aria-current="page"], #history button:hover, .account a:hover { background: #dce5d5; }
+[aria-current="page"], .history-open:hover, .account a:hover { background: #dce5d5; }
 .account { padding-top: 12px; }
 .account small { padding-inline: 8px; color: #51604f; text-transform: uppercase; letter-spacing: .09em; }
 @media (max-width: 640px) {
@@ -51,7 +55,7 @@ aside .primary { margin-top: 16px; text-align: left; }
   .account { grid-column: 3; grid-row: 1; border: 0; padding: 0; }
   .account small { font-size: 10px; padding: 0; }
   .account a { padding: 0; }
-  #history { grid-column: 1 / -1; display: flex; overflow-x: auto; }
+  #history { grid-column: 1 / -1; display: flex; gap: 6px; overflow-x: auto; }
   #history:empty { display: none; }
-  #history button { width: auto; max-width: 180px; flex-shrink: 0; }
+  .history-entry { max-width: 210px; flex: 0 0 auto; }
 }

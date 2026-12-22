@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -6,25 +6,18 @@ export const dataDirectory = new URL('../data/', import.meta.url);
 
 export function openDatabase() {
   mkdirSync(dataDirectory, { recursive: true });
-  let path = fileURLToPath(new URL('gocreate.sqlite', dataDirectory));
-  const legacyPath = fileURLToPath(new URL('gochat.sqlite', dataDirectory));
-  if (!existsSync(path) && existsSync(legacyPath)) {
-    if (['-wal', '-shm', '-journal'].some(suffix => existsSync(legacyPath + suffix))) {
-      path = legacyPath;
-    } else {
-      renameSync(legacyPath, path);
-    }
-  }
-  const database = new DatabaseSync(path, {
-    enableForeignKeyConstraints: true,
-  });
+  const path = fileURLToPath(new URL('gocreate-agent.sqlite', dataDirectory));
+  const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
   try {
-    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;');
-    database.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
-    if (database.prepare('PRAGMA user_version').get().user_version === 0) {
-      database.exec(readFileSync(new URL('migrations/001-add-image-generation-mode.sql', import.meta.url), 'utf8'));
+    database.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+    const existing = database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'chats'").get();
+    if (existing && !/\bAUTOINCREMENT\b/i.test(existing.sql)) {
+      const migration = new URL('migrations/001-keep-chat-ids-unique.sql', import.meta.url);
+      database.exec(readFileSync(migration, 'utf8'));
+      if (database.prepare('PRAGMA foreign_key_check').get()) throw new Error('Chat migration failed the foreign key check.');
     }
-    database.exec('COMMIT;');
+    database.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
+    database.exec('COMMIT; PRAGMA foreign_keys = ON;');
     return database;
   } catch (error) {
     database.close();
@@ -32,88 +25,107 @@ export function openDatabase() {
   }
 }
 
-export function saveTurn(database, {
-  profileId, conversationId, prompt, modelId, imageUrl, parentNumber = null, uploadedImageUrl = null,
-  reply, imagePrompt = prompt,
-}) {
+export function deleteConversation(database, profileId, conversationId) {
   database.exec('BEGIN IMMEDIATE;');
   try {
-    if (conversationId === null) {
-      conversationId = database.prepare('INSERT INTO conversations (profile_id, title) VALUES (?, ?)')
-        .run(profileId, prompt.trim()).lastInsertRowid;
-    }
-
-    const insertMessage = database.prepare(
-      'INSERT INTO messages (conversation_id, role, content, image_number) VALUES (?, ?, ?, ?)',
-    );
-    if (!imageUrl) {
-      insertMessage.run(conversationId, 'user', prompt, null);
-      insertMessage.run(conversationId, 'assistant', reply, null);
-      database.exec('COMMIT;');
-      return { conversationId, reply };
-    }
-    let { number } = database.prepare(
-      'SELECT COALESCE(MAX(image_number), 0) + 1 AS number FROM images WHERE conversation_id = ?',
-    ).get(conversationId);
-    const insertImage = database.prepare(`
-      INSERT INTO images (conversation_id, image_number, parent_number, file_path, prompt, context, model_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      RETURNING strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS createdAt
-    `);
-    let uploadedImage;
-    if (uploadedImageUrl) {
-      const { createdAt } = insertImage.get(conversationId, number, null, uploadedImageUrl, '', JSON.stringify({ source: 'upload' }), 'uploaded');
-      uploadedImage = { number, url: uploadedImageUrl, createdAt, mode: 'Uploaded image' };
-      parentNumber = number;
-      number += 1;
-    }
-    const context = JSON.stringify({ prompt, imagePrompt, sourceImageNumber: parentNumber });
-    const { createdAt } = insertImage.get(conversationId, number, parentNumber, imageUrl, imagePrompt, context, modelId);
-    insertMessage.run(conversationId, 'user', prompt, parentNumber);
-    insertMessage.run(conversationId, 'assistant', parentNumber === null ? 'Image generated' : 'Image edited', number);
+    const images = database.prepare(`
+      SELECT images.file_path FROM images JOIN chats ON chats.id = images.chat_id
+      WHERE chats.id = ? AND chats.user_id = ?
+    `).all(conversationId, profileId);
+    const { changes } = database.prepare('DELETE FROM chats WHERE id = ? AND user_id = ?')
+      .run(conversationId, profileId);
     database.exec('COMMIT;');
-    return { conversationId, number, createdAt, uploadedImage };
+    return changes ? images.map(image => image.file_path) : null;
   } catch (error) {
     database.exec('ROLLBACK;');
     throw error;
   }
 }
 
-export function getChatContext(database, conversationId) {
-  const history = database.prepare(`
-    SELECT role, substr(content, 1, 1000) AS text, image_number AS imageNumber
-    FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 12
-  `).all(conversationId).reverse();
-  const images = database.prepare(`
-    SELECT image_number AS number, substr(prompt, 1, 300) AS prompt
-    FROM images WHERE conversation_id = ? ORDER BY image_number DESC LIMIT 24
-  `).all(conversationId);
-  return { history, images };
+export function saveTurn(database, {
+  profileId, conversationId, prompt, modelId, imageUrl, parentNumber = null, uploadedImageUrl = null,
+  reply, falConversationId, falArtifactId = null, pending = null,
+}) {
+  database.exec('BEGIN IMMEDIATE;');
+  try {
+    if (conversationId === null) {
+      conversationId = database.prepare('INSERT INTO chats (user_id, title) VALUES (?, ?)')
+        .run(profileId, prompt.trim()).lastInsertRowid;
+    }
+    const chat = database.prepare('SELECT id FROM chats WHERE id = ? AND user_id = ?').get(conversationId, profileId);
+    if (!chat) throw new Error('Chat not found.');
+
+    const insertMessage = database.prepare('INSERT INTO messages (chat_id, role, content) VALUES (?, ?, ?)');
+    const insertImage = database.prepare(`
+      INSERT INTO images (chat_id, number, result_message_id, parent_image_id, file_path, model_id, fal_artifact_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      RETURNING id, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS createdAt
+    `);
+    let { number } = database.prepare(
+      'SELECT COALESCE(MAX(number), 0) + 1 AS number FROM images WHERE chat_id = ?',
+    ).get(chat.id);
+    let parentId = null;
+    if (parentNumber !== null) {
+      const parent = database.prepare('SELECT id FROM images WHERE chat_id = ? AND number = ?').get(chat.id, parentNumber);
+      if (!parent) throw new Error('The selected image was not found in this chat.');
+      parentId = parent.id;
+    }
+    let uploadedImage;
+    if (uploadedImageUrl) {
+      const { id, createdAt } = insertImage.get(chat.id, number, null, null, uploadedImageUrl, 'uploaded', null);
+      uploadedImage = { number, url: uploadedImageUrl, createdAt, mode: 'Uploaded image' };
+      parentId = id;
+      parentNumber = number++;
+    }
+    database.prepare('UPDATE chats SET fal_conversation_id = ?, fal_pending_input = ? WHERE id = ?')
+      .run(falConversationId, pending ? JSON.stringify({ ...pending, parentNumber }) : null, chat.id);
+
+    insertMessage.run(chat.id, 'user', prompt);
+    const messageId = insertMessage.run(chat.id, 'assistant', reply).lastInsertRowid;
+    if (!imageUrl) {
+      database.exec('COMMIT;');
+      return { conversationId, reply, uploadedImage };
+    }
+    const previousMessageId = database.prepare(
+      'SELECT COALESCE(MAX(result_message_id), 0) AS id FROM images WHERE chat_id = ?',
+    ).get(chat.id).id;
+    const { id, createdAt } = insertImage.get(chat.id, number, messageId, parentId, imageUrl, modelId, falArtifactId);
+    database.prepare(`UPDATE messages SET context_image_id = ?
+      WHERE chat_id = ? AND id > ? AND id <= ? AND context_image_id IS NULL
+    `).run(id, chat.id, previousMessageId, messageId);
+    database.exec('COMMIT;');
+    return { conversationId, number, createdAt, uploadedImage, parentNumber, reply };
+  } catch (error) {
+    database.exec('ROLLBACK;');
+    throw error;
+  }
 }
 
 export function loadConversations(database, profileId) {
-  const chats = database.prepare('SELECT id, title FROM conversations WHERE profile_id = ? ORDER BY id DESC').all(profileId);
+  const chats = database.prepare('SELECT id, title, fal_pending_input FROM chats WHERE user_id = ? ORDER BY id DESC').all(profileId);
   const imagesForChat = database.prepare(`
-    SELECT image_number AS number, file_path AS url, parent_number AS parent, model_id AS model,
-           strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS createdAt
-    FROM images WHERE conversation_id = ? ORDER BY image_number
+    SELECT image.number, image.file_path AS url, parent.number AS parent, image.model_id AS model,
+           image.result_message_id AS messageId, strftime('%Y-%m-%dT%H:%M:%SZ', image.created_at) AS createdAt
+    FROM images AS image LEFT JOIN images AS parent ON parent.id = image.parent_image_id
+    WHERE image.chat_id = ? ORDER BY image.number
   `);
-  const messagesForChat = database.prepare(`
-    SELECT role, content, image_number AS number
-    FROM messages WHERE conversation_id = ? ORDER BY id
-  `);
+  const messagesForChat = database.prepare('SELECT id, role, content FROM messages WHERE chat_id = ? ORDER BY id');
   return chats.map(chat => {
-    const images = imagesForChat.all(chat.id).map(({ number, url, parent, model, createdAt }) => ({
-      number,
-      url,
-      createdAt,
-      mode: model === 'uploaded' ? 'Uploaded image' : parent === null ? 'New image' : `Edit of Image ${parent}`,
-      feedback: model.split('/').at(-1),
-    }));
-    const byNumber = new Map(images.map(image => [image.number, image]));
-    const messages = messagesForChat.all(chat.id).map(({ role, content, number }) =>
-      role === 'assistant' ? { role, text: content, image: byNumber.get(number) } : { role, text: content },
+    const byMessage = new Map();
+    const images = imagesForChat.all(chat.id).map(({ number, url, parent, model, messageId, createdAt }) => {
+      const image = {
+        number, url, createdAt,
+        mode: model === 'uploaded' ? 'Uploaded image' : parent === null ? 'New image' : `Edit of Image ${parent}`,
+        feedback: model,
+      };
+      if (messageId !== null) byMessage.set(messageId, image);
+      return image;
+    });
+    const messages = messagesForChat.all(chat.id).map(({ id, role, content }) =>
+      ({ role, text: content, image: byMessage.get(id) }),
     );
-    return { ...chat, images, messages };
+    const pending = chat.fal_pending_input && JSON.parse(chat.fal_pending_input).input;
+    if (pending && messages.length) messages.at(-1).pending = pending;
+    return { id: chat.id, title: chat.title, images, messages };
   });
 }

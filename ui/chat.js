@@ -3,18 +3,29 @@ const chats = [];
 const composer = byId('composer');
 const promptInput = byId('prompt');
 const pickerToggle = byId('image-picker-toggle');
+const markAreaButton = byId('mark-area-button');
 const imageChoices = byId('image-choices');
 const imageStrip = byId('image-strip');
 const thumbnailPreview = byId('thumbnail-preview');
 const imageViewer = byId('image-viewer');
 const viewerStage = byId('viewer-stage');
 const viewerImage = byId('viewer-image');
+const deleteChatDialog = byId('delete-chat-dialog');
+const confirmDeleteChat = byId('confirm-delete-chat');
+const cancelDeleteChat = byId('cancel-delete-chat');
+const deleteChatStatus = byId('delete-chat-status');
 let activeChat = null;
+let chatToDelete = null;
 let imageTarget = null;
 let awaitingImageChoice = false;
+let awaitingMarkupChoice = false;
+let markAfterAttachment = false;
 let attachment = null;
 let attachmentUrl = null;
+let markedImage = null;
+let markedImageUrl = null;
 let imageZoom = 1;
+const openImageMarkup = setupImageMarkup();
 
 function renderImageZoom() {
   const { naturalWidth, naturalHeight } = viewerImage;
@@ -56,6 +67,7 @@ function resizePrompt() {
 }
 
 promptInput.addEventListener('input', resizePrompt);
+setupPromptRefinement(promptInput, () => Boolean(attachment || Number.isSafeInteger(imageTarget)), resizePrompt);
 promptInput.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
   event.preventDefault();
@@ -64,19 +76,50 @@ promptInput.addEventListener('keydown', event => {
 window.addEventListener('resize', resizePrompt);
 
 function setAttachment(file) {
+  setMarkedImage(null);
   if (attachmentUrl) URL.revokeObjectURL(attachmentUrl);
   attachment = file;
   attachmentUrl = file ? URL.createObjectURL(file) : null;
   if (!file) byId('reference').value = '';
 }
 
+function setMarkedImage(file) {
+  if (markedImageUrl) URL.revokeObjectURL(markedImageUrl);
+  markedImage = file;
+  markedImageUrl = file ? URL.createObjectURL(file) : null;
+}
+
+function markSavedImage(item) {
+  if (activeChat?.pending || activeChat?.messages.some(message => message.pending)) return;
+  const chat = activeChat;
+  closePicker();
+  openImageMarkup(item.url, `Image ${item.number}`, file => {
+    if (activeChat !== chat) return;
+    setAttachment(null);
+    imageTarget = item.number;
+    setMarkedImage(file);
+    closePicker();
+    renderComposer();
+    promptInput.focus();
+  });
+}
+
 function closePicker() {
   imageChoices.hidden = true;
   pickerToggle.setAttribute('aria-expanded', 'false');
+  markAreaButton.setAttribute('aria-expanded', 'false');
   awaitingImageChoice = false;
+  awaitingMarkupChoice = false;
+  if (imageChoices.parentElement !== byId('image-picker')) byId('image-picker').append(imageChoices);
 }
 
 function selectTarget(target) {
+  if (awaitingMarkupChoice && Number.isSafeInteger(target)) {
+    const item = activeChat?.images.find(image => image.number === target);
+    closePicker();
+    if (item) markSavedImage(item);
+    return;
+  }
   const sendAfterSelection = awaitingImageChoice && target !== null;
   setAttachment(null);
   byId('attachment-name').textContent = '';
@@ -127,10 +170,30 @@ function recentImages() {
   return [...(activeChat?.images ?? [])].reverse();
 }
 
-function openPicker() {
-  imageChoices.replaceChildren(imageButton(), ...recentImages().map(imageButton));
+function openPicker(marking = false) {
+  awaitingMarkupChoice = marking;
+  if (marking) awaitingImageChoice = false;
+  const anchor = byId(marking ? 'mark-area-tool' : 'image-picker');
+  anchor.append(imageChoices);
+  let first;
+  if (marking) {
+    first = document.createElement('button');
+    first.type = 'button';
+    first.textContent = 'Upload image to mark';
+    first.onclick = () => {
+      closePicker();
+      markAfterAttachment = true;
+      byId('reference').click();
+    };
+    imageChoices.setAttribute('aria-label', 'Choose an image to mark');
+  } else {
+    first = imageButton();
+    imageChoices.setAttribute('aria-label', 'Choose an image or start a new one');
+  }
+  imageChoices.replaceChildren(first, ...recentImages().map(item => imageButton(item)));
   imageChoices.hidden = false;
-  pickerToggle.setAttribute('aria-expanded', 'true');
+  pickerToggle.setAttribute('aria-expanded', String(!marking));
+  markAreaButton.setAttribute('aria-expanded', String(marking));
   const firstChoice = imageChoices.querySelector('[aria-pressed="true"]') ?? imageChoices.querySelector('button');
   firstChoice.focus();
 }
@@ -141,13 +204,15 @@ function renderComposer() {
   const label = editLabel ? `Choose image target, ${editLabel}` : 'Choose image target';
   pickerToggle.setAttribute('aria-label', label);
   pickerToggle.title = label;
-  promptInput.placeholder = editLabel ? 'What should change in this image?' : 'Describe your idea…';
+  promptInput.placeholder = markedImage ? 'What should change in the marked area?' : editLabel ? 'What should change in this image?' : 'Describe your idea…';
   resizePrompt();
   byId('edit-target').hidden = !editLabel;
   if (editLabel) {
-    byId('edit-target-thumbnail').src = attachmentUrl ?? selected.url;
-    byId('edit-target-label').textContent = editLabel;
+    byId('edit-target-thumbnail').src = markedImageUrl ?? attachmentUrl ?? selected.url;
+    byId('edit-target-label').textContent = markedImage ? `${editLabel} · marked area` : editLabel;
   }
+  byId('clear-marked-area').hidden = !markedImage;
+  markAreaButton.disabled = Boolean(activeChat?.pending || activeChat?.messages.some(message => message.pending));
   hideThumbnailPreview();
   imageStrip.replaceChildren(imageButton(), ...recentImages().map(item => imageButton(item, true)));
   byId('compare-images').disabled = (activeChat?.images.length ?? 0) < 2;
@@ -187,7 +252,14 @@ function renderChat() {
       zoom.textContent = 'Zoom';
       zoom.setAttribute('aria-label', `Zoom Image ${item.number}`);
       zoom.onclick = () => openImageViewer(item);
-      bubble.append(zoom, image);
+      const mark = document.createElement('button');
+      mark.type = 'button';
+      mark.className = 'image-zoom-button image-mark-button';
+      mark.textContent = 'Mark area';
+      mark.setAttribute('aria-label', `Mark an area on Image ${item.number}`);
+      mark.disabled = Boolean(activeChat?.pending || messages.some(message => message.pending));
+      mark.onclick = () => markSavedImage(item);
+      bubble.append(mark, zoom, image);
     }
     if (assistant) {
       const details = document.createElement('div');
@@ -201,19 +273,31 @@ function renderChat() {
         details.append(caption);
       }
       const feedback = document.createElement('span');
-      feedback.textContent = message.image?.feedback ?? message.text;
+      feedback.textContent = message.image ? [message.text, message.image.feedback].filter(Boolean).join(' · ') : message.text;
       details.append(feedback);
+      if (message.pending && !activeChat.pending) {
+        details.append(renderFalInput(message.pending, (text, answer) => sendTurn(activeChat, text, { answer, pendingMessage: message })));
+      }
       bubble.append(details);
     } else {
       bubble.textContent = [message.text, message.file].filter(Boolean).join('\n');
     }
     byId('messages').append(bubble);
   }
-  composer.querySelector('.send').disabled = Boolean(activeChat?.pending);
+  composer.querySelector('.send').disabled = Boolean(activeChat?.pending || messages.some(message => message.pending));
   renderComposer();
-  byId('history').replaceChildren();
+  renderHistory();
+  byId('thread').scrollTop = byId('thread').scrollHeight;
+}
+
+function renderHistory() {
+  const entries = [];
   for (const chat of chats) {
+    const entry = document.createElement('div');
+    entry.className = 'history-entry';
     const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'history-open';
     const latestImage = chat.images.at(-1);
     if (latestImage) {
       const thumbnail = document.createElement('img');
@@ -228,10 +312,70 @@ function renderChat() {
     button.append(title);
     button.setAttribute('aria-current', chat === activeChat ? 'page' : 'false');
     button.onclick = () => openChat(chat);
-    byId('history').append(button);
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'history-delete';
+    remove.textContent = 'Delete';
+    remove.setAttribute('aria-label', `Delete chat ${chat.title}`);
+    remove.setAttribute('aria-haspopup', 'dialog');
+    remove.disabled = !chat.id || Boolean(chat.pending);
+    remove.onclick = () => {
+      chatToDelete = chat;
+      byId('delete-chat-name').textContent = chat.title;
+      deleteChatStatus.hidden = true;
+      deleteChatDialog.showModal();
+    };
+    entry.append(button, remove);
+    entries.push(entry);
   }
-  byId('thread').scrollTop = byId('thread').scrollHeight;
+  byId('history').replaceChildren(...entries);
 }
+
+cancelDeleteChat.onclick = () => deleteChatDialog.close();
+deleteChatDialog.oncancel = event => {
+  if (confirmDeleteChat.disabled) event.preventDefault();
+};
+byId('delete-chat-form').onsubmit = async event => {
+  event.preventDefault();
+  const chat = chatToDelete;
+  if (!chat || confirmDeleteChat.disabled) return;
+  confirmDeleteChat.disabled = cancelDeleteChat.disabled = true;
+  deleteChatStatus.hidden = true;
+  try {
+    const response = await fetch(`/api/conversations/${chat.id}`, { method: 'DELETE' });
+    if (response.status === 401) {
+      location.replace('/login');
+      return;
+    }
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      if (response.status !== 404 || result?.error !== 'Conversation not found.') {
+        throw new Error(result?.error || 'Could not delete the chat. Try again.');
+      }
+    }
+
+    const index = chats.indexOf(chat);
+    if (index !== -1) chats.splice(index, 1);
+    deleteChatDialog.close();
+    if (activeChat === chat) {
+      activeChat = null;
+      imageTarget = null;
+      closePicker();
+      resetComposer();
+      renderChat();
+    } else {
+      renderHistory();
+    }
+    if (location.hash === '#gallery') renderGallery(chats, openChat);
+    byId('new-chat').focus();
+  } catch (error) {
+    deleteChatStatus.textContent = error.message || 'Could not delete the chat. Try again.';
+    deleteChatStatus.hidden = false;
+  } finally {
+    confirmDeleteChat.disabled = cancelDeleteChat.disabled = false;
+  }
+};
 
 function openChat(chat) {
   activeChat = chat;
@@ -272,8 +416,36 @@ function setSidebarOpen(open) {
 }
 
 byId('clear-edit-target').onclick = () => selectTarget(null);
+byId('clear-marked-area').onclick = () => { setMarkedImage(null); renderComposer(); };
+function openMarkArea() {
+  if (activeChat?.pending || activeChat?.messages.some(message => message.pending)) return;
+  if (awaitingMarkupChoice && !imageChoices.hidden) {
+    closePicker();
+    return;
+  }
+  if (attachment) {
+    closePicker();
+    const original = attachment;
+    openImageMarkup(attachmentUrl, original.name, file => {
+      if (attachment !== original) return;
+      setMarkedImage(file);
+      renderComposer();
+      promptInput.focus();
+    });
+  } else {
+    const image = activeChat?.images.find(item => item.number === imageTarget);
+    if (image) markSavedImage(image);
+    else if (recentImages().length) openPicker(true);
+    else {
+      closePicker();
+      markAfterAttachment = true;
+      byId('reference').click();
+    }
+  }
+}
+markAreaButton.onclick = openMarkArea;
 imageStrip.onscroll = hideThumbnailPreview;
-pickerToggle.onclick = () => imageChoices.hidden ? openPicker() : closePicker();
+pickerToggle.onclick = () => imageChoices.hidden || awaitingMarkupChoice ? openPicker() : closePicker();
 imageChoices.addEventListener('keydown', event => {
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
   const choices = Array.from(imageChoices.children);
@@ -288,13 +460,17 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !imageChoices.hidden) {
+    const toggle = awaitingMarkupChoice ? markAreaButton : pickerToggle;
     closePicker();
-    pickerToggle.focus();
+    toggle.focus();
   }
 });
-byId('attach').onclick = () => byId('reference').click();
+byId('attach').onclick = () => { markAfterAttachment = false; byId('reference').click(); };
+byId('reference').addEventListener('cancel', () => { markAfterAttachment = false; });
 byId('reference').onchange = event => {
   const file = event.target.files[0];
+  const shouldMark = markAfterAttachment;
+  markAfterAttachment = false;
   if (!file) return;
   if ((file.type && !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) ||
       file.size < 1 || file.size > 8 * 1024 * 1024) {
@@ -309,13 +485,14 @@ byId('reference').onchange = event => {
   closePicker();
   renderComposer();
   promptInput.focus();
+  if (shouldMark) openMarkArea();
 };
 composer.onsubmit = async event => {
   event.preventDefault();
-  if (activeChat?.pending) return;
+  if (activeChat?.pending || activeChat?.messages.some(message => message.pending)) return;
   const text = promptInput.value;
   const uploadedFile = attachment;
-  const file = uploadedFile?.name;
+  const marked = markedImage;
   if (!text.trim()) return;
   const source = activeChat?.images.find(item => item.number === imageTarget);
   const forceNew = imageTarget === 'new';
@@ -326,46 +503,63 @@ composer.onsubmit = async event => {
   }
   closePicker();
   if (!activeChat) {
-    activeChat = { title: text || file, messages: [], images: [] };
+    activeChat = { title: text, messages: [], images: [] };
     chats.unshift(activeChat);
   }
-  const chat = activeChat;
   imageTarget = null;
+  await sendTurn(activeChat, text, { source, attachment: uploadedFile, marked, forceNew });
+};
+
+async function sendTurn(chat, text, { source, attachment: uploadedFile, marked, forceNew, answer, pendingMessage } = {}) {
+  if (chat.pending) return;
   const reply = {
     role: 'assistant',
-    text: uploadedFile ? 'Editing attached image…' : source ? `Editing Image ${source.number}…` : forceNew ? 'Generating image…' : 'Thinking…',
+    text: marked ? 'Editing the marked area…' : uploadedFile ? 'Editing attached image…' : source ? `Editing Image ${source.number}…` : 'Waiting for fal…',
   };
-  chat.messages.push({ text, file }, reply);
-  chat.pending = Boolean(text);
-  resetComposer();
+  chat.messages.push({ text, file: uploadedFile?.name }, reply);
+  chat.pending = true;
+  if (!answer) resetComposer();
   renderChat();
   promptInput.focus();
   try {
-    const result = await requestChat(text, chat.id ?? null, { source, attachment: uploadedFile, forceNew });
+    const result = await requestChat(text, chat.id ?? null, {
+      source, attachment: uploadedFile, marked, forceNew, answer,
+      onProgress(text) {
+        reply.text = text;
+        if (activeChat !== chat) return;
+        const feedback = byId('messages').lastElementChild?.querySelector('.message-details span');
+        if (feedback) feedback.textContent = text;
+      },
+    });
     chat.id = result.conversationId;
+    if (pendingMessage) delete pendingMessage.pending;
+    if (result.uploadedImage) chat.images.push(result.uploadedImage);
     if (result.type === 'reply') {
       reply.text = result.reply;
+      reply.pending = result.pending;
       return;
     }
-    if (result.uploadedImage) chat.images.push(result.uploadedImage);
-    const parent = result.uploadedImage?.number ?? source?.number ?? null;
+    const parent = result.parentNumber;
     const mode = parent === null ? 'New image' : `Edit of Image ${parent}`;
     const image = { number: result.number, url: result.imageUrl, createdAt: result.createdAt, mode, feedback: result.label };
     chat.images.push(image);
     reply.image = image;
+    reply.text = result.reply;
   } catch (error) {
     reply.text = error.message || 'The image could not be generated.';
-    if (activeChat === chat && !promptInput.value && !attachment) {
+    if (!answer && activeChat === chat && !promptInput.value && !attachment) {
       promptInput.value = text;
       if (uploadedFile) setAttachment(uploadedFile);
       imageTarget = uploadedFile ? null : source?.number ?? (forceNew ? 'new' : null);
+      if (marked) setMarkedImage(marked);
     }
   } finally {
     chat.pending = false;
     if (activeChat === chat) renderChat();
+    else renderHistory();
     if (location.hash === '#gallery') renderGallery(chats, openChat);
   }
-};
+}
 window.addEventListener('hashchange', showPage);
 showPage();
 renderComposer();
